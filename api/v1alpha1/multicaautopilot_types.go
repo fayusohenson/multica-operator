@@ -77,6 +77,10 @@ type WebhookTrigger struct {
 	// +kubebuilder:validation:MinLength=1
 	SecretName string `json:"secretName"`
 
+	// SecretTemplate is metadata stamped on the Secret.
+	// +optional
+	SecretTemplate *MetadataTemplate `json:"secretTemplate,omitempty"`
+
 	// SigningSecretRef selects a secret, under key "signingSecret" by
 	// default and at least 16 characters, that deliveries must be signed
 	// with. Unset leaves it alone.
@@ -172,6 +176,7 @@ type MulticaAutopilotSpec struct {
 	Paused bool `json:"paused,omitempty"`
 
 	// Triggers replaces the autopilot's triggers. Unset leaves them alone.
+	// +kubebuilder:validation:MaxItems=20
 	// +listType=map
 	// +listMapKey=name
 	// +optional

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -25,7 +26,12 @@ type Postgres struct {
 }
 
 func (p Postgres) run(ctx context.Context, fn func(pgx.Tx) error) error {
-	conn, err := pgx.Connect(ctx, p.URL)
+	cfg, err := pgx.ParseConfig(p.URL)
+	if err != nil {
+		// The parse error echoes the URL, which may hold a password.
+		return errors.New("provision: DATABASE_URL is not a valid connection string")
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("provision: connect: %w", err)
 	}

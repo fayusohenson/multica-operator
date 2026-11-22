@@ -85,18 +85,11 @@ spec:
     name: operations-runner
   name: operations-runner
   secretName: operations-runner-token
-  # kubernetes-reflector mirrors the Secret into the runners namespace.
-  secretTemplate:
-    annotations:
-      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: runners
-      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-      reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: runners
 ---
 # An agent created as the runner account, so it may use the runtime the
 # runner registered. Its ID is read from the "runtimeID" key of a ConfigMap
-# in this namespace that the runner's controller writes (mirrored here if the
-# runner runs elsewhere); a literal runtimeID works too.
+# in this namespace that the runner's controller writes; a literal runtimeID
+# works too.
 apiVersion: multica-operator.dev/v1alpha1
 kind: MulticaAgent
 metadata:

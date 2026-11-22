@@ -89,7 +89,7 @@ func (r *TokenReconciler) apply(ctx context.Context, tok *v1alpha1.MulticaToken)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if owner := metav1.GetControllerOf(secret); secret.ResourceVersion != "" && (owner == nil || owner.UID != tok.UID) {
+	if foreign(secret, tok) {
 		return parked(v1alpha1.ReasonSecretConflict, retryUnresolved, "Secret %q already exists and is not owned by this MulticaToken", secret.Name)
 	}
 	value := secret.Data[v1alpha1.SecretDataToken]
@@ -123,11 +123,7 @@ func (r *TokenReconciler) apply(ctx context.Context, tok *v1alpha1.MulticaToken)
 		} else {
 			delete(secret.Data, v1alpha1.SecretDataWorkspaceID)
 		}
-		var tmpl v1alpha1.SecretTemplate
-		if tok.Spec.SecretTemplate != nil {
-			tmpl = *tok.Spec.SecretTemplate
-		}
-		applyManagedMetadata(&secret.ObjectMeta, tmpl.Annotations, tmpl.Labels)
+		applyTemplate(&secret.ObjectMeta, tok.Spec.SecretTemplate)
 		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, v1alpha1.TokenIDAnnotation, tok.Status.TokenID)
 		metav1.SetMetaDataLabel(&secret.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
 		return controllerutil.SetControllerReference(tok, secret, r.Scheme)

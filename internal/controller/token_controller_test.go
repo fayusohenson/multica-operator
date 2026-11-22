@@ -238,7 +238,7 @@ func TestTokenDeletionWithoutServer(t *testing.T) {
 // removed.
 func TestTokenSecretMetadata(t *testing.T) {
 	obj := token("ci", "ci-token")
-	obj.Spec.SecretTemplate = &v1alpha1.SecretTemplate{
+	obj.Spec.SecretTemplate = &v1alpha1.MetadataTemplate{
 		Annotations: map[string]string{
 			"reflector.v1.k8s.emberstack.com/reflection-allowed":            "true",
 			"reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces": "runners",
@@ -260,7 +260,7 @@ func TestTokenSecretMetadata(t *testing.T) {
 	e.update(&s)
 	var tok v1alpha1.MulticaToken
 	e.get("ci", &tok)
-	tok.Spec.SecretTemplate = &v1alpha1.SecretTemplate{Annotations: map[string]string{"reflector.v1.k8s.emberstack.com/reflection-allowed": "true"}}
+	tok.Spec.SecretTemplate = &v1alpha1.MetadataTemplate{Annotations: map[string]string{"reflector.v1.k8s.emberstack.com/reflection-allowed": "true"}}
 	e.update(&tok)
 	e.mustReconcile(r, "ci")
 

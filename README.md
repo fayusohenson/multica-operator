@@ -121,8 +121,9 @@ Multica.
 
 Reasons ending in `Unavailable` name a referenced object or key that does not
 exist, `Unresolved` one that is not ready yet, and `Conflict` an identity
-clash. `Rejected` carries the server's reason for refusing a request. All are
-retried.
+clash. `Rejected` carries the server's reason for refusing a request, and
+`ServerUnreachable` a Multica API that cannot be reached, e.g. during a
+rollout. All are retried.
 
 Multica can only invite people: a `MulticaMember` reports `Invited` until the
 person signs in and accepts, and is re-sent after the 7-day expiry; a declined
@@ -137,9 +138,6 @@ manages the membership and the others report `Conflict`.
 A token's value is only returned on creation: if its Secret is deleted, the
 token reports `TokenValueLost`; recreate the `MulticaToken` to rotate it.
 `expiresInDays` sets its lifetime; unset never expires.
-`secretTemplate.annotations` and `secretTemplate.labels` are stamped on the
-Secret, e.g. kubernetes-reflector's `reflection-*` annotations to mirror it
-into a runner's namespace.
 
 Multica's API cannot yet create the first account or non-human accounts, so
 the operator writes those to the database directly. Their addresses
@@ -156,8 +154,9 @@ schema is unrecognized, the resource reports `ProvisioningUnsupported`.
    in-cluster HTTP clients.
 3. A `MulticaAgent` with the same `accountRef` can always use the runtimes
    the account registered. Set `runtimeID`, or `runtimeIDFrom` to read it
-   from a ConfigMap or Secret key (default `runtimeID`) in its namespace that
-   the runner's controller writes.
+   from a ConfigMap key (default `runtimeID`) in its namespace that
+   the runner's controller writes. `agentIDConfigMap` writes the agent's ID
+   to a ConfigMap under `agentID`, for runners that bind agents by ID.
 
 ## Development
 

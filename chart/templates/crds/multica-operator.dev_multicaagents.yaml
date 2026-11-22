@@ -84,6 +84,44 @@ spec:
                 - Never
                 - Adopt
                 type: string
+              agentIDConfigMap:
+                description: |-
+                  AgentIDConfigMap is a ConfigMap in the same namespace that the
+                  operator writes the agent ID to under key "agentID", e.g. for a runtime
+                  that binds agents by ID.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                  template:
+                    description: |-
+                      MetadataTemplate is metadata stamped on a Secret or ConfigMap the operator
+                      writes. Only these keys are managed: keys others write are left alone, and
+                      a key dropped here is removed from the object.
+                    properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 64
+                        type: object
+                        x-kubernetes-validations:
+                        - message: annotations must not use the multica-operator.dev/
+                            prefix, which the operator reserves
+                          rule: self.all(k, !k.startsWith('multica-operator.dev/'))
+                      labels:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 64
+                        type: object
+                        x-kubernetes-validations:
+                        - message: labels must not use the multica-operator.dev/ prefix
+                            or app.kubernetes.io/managed-by, which the operator sets
+                          rule: self.all(k, !k.startsWith('multica-operator.dev/')
+                            && k != 'app.kubernetes.io/managed-by')
+                    type: object
+                required:
+                - name
+                type: object
               conversationStarters:
                 description: ConversationStarters are shown in the agent's chat.
                 items:
@@ -158,8 +196,8 @@ spec:
                 type: string
               runtimeIDFrom:
                 description: |-
-                  RuntimeIDFrom reads the runtime ID from a ConfigMap or Secret key in the
-                  same namespace, e.g. one a runtime's controller writes when it
+                  RuntimeIDFrom reads the runtime ID from a ConfigMap key in the same
+                  namespace, e.g. one a runtime's controller writes when it
                   registers. The key defaults to "runtimeID". Changes rebind the agent
                   within 10 minutes.
                 properties:
@@ -179,27 +217,9 @@ spec:
                     required:
                     - name
                     type: object
-                  secretKeyRef:
-                    description: KeySelector selects a key of a ConfigMap or Secret
-                      in the same namespace.
-                    properties:
-                      key:
-                        description: |-
-                          Key in the object's data. Each field that uses a KeySelector documents
-                          its default.
-                        minLength: 1
-                        type: string
-                      name:
-                        minLength: 1
-                        type: string
-                    required:
-                    - name
-                    type: object
+                required:
+                - configMapKeyRef
                 type: object
-                x-kubernetes-validations:
-                - message: exactly one of configMapKeyRef and secretKeyRef must be
-                    set
-                  rule: has(self.configMapKeyRef) != has(self.secretKeyRef)
               serverRef:
                 description: ServerRef creates the agent as the admin token's account.
                 properties:

@@ -107,7 +107,9 @@ func TestServerRendersPostgresUploadsAndWeb(t *testing.T) {
 		pod := d.Spec.Template.Spec
 		if ptr.Deref(pod.AutomountServiceAccountToken, true) || ptr.Deref(pod.EnableServiceLinks, true) ||
 			pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault ||
-			ptr.Deref(pod.Containers[0].SecurityContext.AllowPrivilegeEscalation, true) {
+			ptr.Deref(pod.Containers[0].SecurityContext.AllowPrivilegeEscalation, true) ||
+			pod.Containers[0].SecurityContext.Capabilities.Drop[0] != "ALL" ||
+			(len(pod.Containers[0].SecurityContext.Capabilities.Add) > 0) != (name == "core-postgres") {
 			t.Fatalf("%s pod not hardened: %+v", name, pod)
 		}
 	}
@@ -240,6 +242,33 @@ func TestServerBootstrapsAdminToken(t *testing.T) {
 	}
 	if rec, _ := e.srv.Token(s.Annotations[v1alpha1.TokenIDAnnotation]); rec.Revoked || rec.ID == old {
 		t.Fatalf("new admin token %+v", rec)
+	}
+}
+
+func TestServerAdminSecretTemplate(t *testing.T) {
+	obj := server("core")
+	obj.Spec.AdminTokenSecretTemplate = &v1alpha1.MetadataTemplate{Labels: map[string]string{"mirror": "yes"}}
+	e := newEnv(t, obj, serverSecret())
+	r := &ServerReconciler{e.base()}
+	e.mustReconcile(r, "core")
+	e.markAvailable()
+	e.mustReconcile(r, "core")
+
+	var s corev1.Secret
+	e.get("core-admin", &s)
+	if s.Labels["mirror"] != "yes" {
+		t.Fatalf("labels %v", s.Labels)
+	}
+
+	// A later template change reaches the existing Secret.
+	var srv v1alpha1.MulticaServer
+	e.get("core", &srv)
+	srv.Spec.AdminTokenSecretTemplate = nil
+	e.update(&srv)
+	e.mustReconcile(r, "core")
+	e.get("core-admin", &s)
+	if _, ok := s.Labels["mirror"]; ok {
+		t.Fatalf("stale label kept: %v", s.Labels)
 	}
 }
 

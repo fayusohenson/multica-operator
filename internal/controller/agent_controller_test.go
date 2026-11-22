@@ -9,6 +9,7 @@ import (
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func agent(name string) *v1alpha1.MulticaAgent {
@@ -269,7 +270,7 @@ func TestAgentAsServiceAccount(t *testing.T) {
 func TestAgentRuntimeIDFrom(t *testing.T) {
 	obj := agent("reviewer")
 	obj.Spec.RuntimeID = ""
-	obj.Spec.RuntimeIDFrom = &v1alpha1.ValueFrom{ConfigMapKeyRef: &v1alpha1.KeySelector{Name: "runtime"}}
+	obj.Spec.RuntimeIDFrom = &v1alpha1.ConfigMapValueFrom{ConfigMapKeyRef: v1alpha1.KeySelector{Name: "runtime"}}
 	e := newEnv(t, obj)
 	r := &AgentReconciler{e.base()}
 	res, err := e.reconcile(r, "reviewer")
@@ -299,15 +300,30 @@ func TestAgentRuntimeIDFrom(t *testing.T) {
 	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-2" {
 		t.Fatalf("runtime %q after the ConfigMap changed", remote.RuntimeID)
 	}
+}
 
+func TestAgentPublishesID(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.AgentIDConfigMap = &v1alpha1.AgentIDConfigMap{Name: "reviewer-id", Template: &v1alpha1.MetadataTemplate{Labels: map[string]string{"mirror": "yes"}}}
+	e := newEnv(t, obj)
+	e.mustReconcile(&AgentReconciler{e.base()}, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	var cm corev1.ConfigMap
 	e.get("reviewer", &agt)
-	agt.Spec.RuntimeIDFrom = &v1alpha1.ValueFrom{SecretKeyRef: &v1alpha1.KeySelector{Name: "runtime", Key: "id"}}
-	e.update(&agt)
-	if err := e.c.Create(t.Context(), &corev1.Secret{ObjectMeta: meta("runtime"), Data: map[string][]byte{"id": []byte("rt-3")}}); err != nil {
-		t.Fatal(err)
+	e.get("reviewer-id", &cm)
+	if cm.Data[v1alpha1.AgentIDKey] != agt.Status.AgentID || agt.Status.AgentID == "" || cm.Labels["mirror"] != "yes" {
+		t.Fatalf("configmap %v, agent %q", cm.Data, agt.Status.AgentID)
 	}
-	e.mustReconcile(r, "reviewer")
-	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-3" {
-		t.Fatalf("runtime %q from the Secret", remote.RuntimeID)
-	}
+}
+
+func TestAgentIDConfigMapConflict(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.AgentIDConfigMap = &v1alpha1.AgentIDConfigMap{Name: "taken"}
+	e := newEnv(t, obj, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "taken", Namespace: ns}})
+	e.mustReconcile(&AgentReconciler{e.base()}, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonConfigMapConflict)
 }

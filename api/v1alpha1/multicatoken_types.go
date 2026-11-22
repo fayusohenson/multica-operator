@@ -45,7 +45,7 @@ type MulticaTokenSpec struct {
 
 	// SecretTemplate is metadata stamped on the Secret.
 	// +optional
-	SecretTemplate *SecretTemplate `json:"secretTemplate,omitempty"`
+	SecretTemplate *MetadataTemplate `json:"secretTemplate,omitempty"`
 
 	// DeletionPolicy Delete (default) revokes the token, so a credential
 	// never outlives the resource that declared it. Orphan keeps the token
@@ -54,21 +54,6 @@ type MulticaTokenSpec struct {
 	// +kubebuilder:default=Delete
 	// +optional
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
-}
-
-// SecretTemplate is metadata stamped on a Secret the operator writes, so
-// other controllers can act on it, e.g. kubernetes-reflector's
-// reflection-allowed to mirror it into other namespaces. Only these keys are
-// managed: keys others write are left alone, and a key dropped here is
-// removed from the Secret.
-type SecretTemplate struct {
-	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('multica-operator.dev/'))",message="annotations must not use the multica-operator.dev/ prefix, which the operator reserves"
-	// +optional
-	Annotations map[string]string `json:"annotations,omitempty"`
-
-	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('multica-operator.dev/') && k != 'app.kubernetes.io/managed-by')",message="labels must not use the multica-operator.dev/ prefix or app.kubernetes.io/managed-by, which the operator sets"
-	// +optional
-	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // MulticaTokenStatus defines the observed state of a token.

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,5 +163,12 @@ func TestPostgresRejectsUnknownSchema(t *testing.T) {
 	}
 	if _, err := p.EnsureUser(ctx, "runner@multica-operator.invalid", "runner"); !errors.Is(err, provision.ErrUnsupported) {
 		t.Fatalf("want ErrUnsupported, got %v", err)
+	}
+}
+
+func TestInvalidURLIsNotEchoed(t *testing.T) {
+	_, err := provision.Postgres{URL: "host=db password=hunter2 sslmode=bogus"}.EnsureUser(t.Context(), "a@b.invalid", "a")
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
 	}
 }

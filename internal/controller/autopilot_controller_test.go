@@ -20,6 +20,7 @@ func autopilotObj(name string) *v1alpha1.MulticaAutopilot {
 				{Name: "nightly", Schedule: &v1alpha1.ScheduleTrigger{Cron: "0 2 * * *"}},
 				{Name: "github", Webhook: &v1alpha1.WebhookTrigger{
 					Provider: v1alpha1.WebhookProviderGitHub, SecretName: "hook",
+					SecretTemplate:   &v1alpha1.MetadataTemplate{Annotations: map[string]string{"mirror": "yes"}},
 					SigningSecretRef: &v1alpha1.KeySelector{Name: "signing"},
 					EventFilters:     []v1alpha1.WebhookEventFilter{{Event: "issues", Actions: []string{"opened"}}},
 				}},
@@ -57,7 +58,7 @@ func TestAutopilotCreatesTriggers(t *testing.T) {
 	}
 	var secret corev1.Secret
 	e.get("hook", &secret)
-	if string(secret.Data["token"]) != hook.WebhookToken || string(secret.Data["path"]) != hook.WebhookPath {
+	if string(secret.Data["token"]) != hook.WebhookToken || string(secret.Data["path"]) != hook.WebhookPath || secret.Annotations["mirror"] != "yes" {
 		t.Fatalf("secret %v", secret.Data)
 	}
 	if n := e.count("PATCH", "/api/autopilots"); n != 0 {

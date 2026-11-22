@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -49,7 +50,7 @@ func NewServerReconciler(mgr ctrl.Manager) *ServerReconciler {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=create
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
 
 // Reconcile renders the installation and reports Ready once every Deployment
 // is available, or, for an external server, once its admin token
@@ -171,7 +172,9 @@ func adminTokenRef(srv *v1alpha1.MulticaServer) v1alpha1.KeySelector {
 func (r *ServerReconciler) bootstrap(ctx context.Context, srv *v1alpha1.MulticaServer, env map[string]string) error {
 	ref := adminTokenRef(srv)
 	admin := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: srv.Namespace}}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(admin), admin); !apierrors.IsNotFound(err) {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(admin), admin); err == nil {
+		return r.stampAdmin(ctx, srv, admin)
+	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
 	u, err := databaseURL(srv, env)
@@ -203,6 +206,7 @@ func (r *ServerReconciler) bootstrap(ctx context.Context, srv *v1alpha1.MulticaS
 	}
 	admin.Labels = map[string]string{"app.kubernetes.io/managed-by": "multica-operator"}
 	admin.Annotations = map[string]string{v1alpha1.TokenIDAnnotation: t.ID}
+	applyTemplate(&admin.ObjectMeta, srv.Spec.AdminTokenSecretTemplate)
 	admin.Data = map[string][]byte{ref.KeyOr(v1alpha1.SecretDataToken): []byte(t.Value)}
 	if err := controllerutil.SetControllerReference(srv, admin, r.Scheme); err != nil {
 		return err
@@ -212,6 +216,19 @@ func (r *ServerReconciler) bootstrap(ctx context.Context, srv *v1alpha1.MulticaS
 		return err
 	}
 	return nil
+}
+
+// stampAdmin keeps the template on an admin Secret the operator created.
+func (r *ServerReconciler) stampAdmin(ctx context.Context, srv *v1alpha1.MulticaServer, admin *corev1.Secret) error {
+	if foreign(admin, srv) {
+		return nil
+	}
+	labels, annotations := maps.Clone(admin.Labels), maps.Clone(admin.Annotations)
+	applyTemplate(&admin.ObjectMeta, srv.Spec.AdminTokenSecretTemplate)
+	if maps.Equal(labels, admin.Labels) && maps.Equal(annotations, admin.Annotations) {
+		return nil
+	}
+	return r.Update(ctx, admin)
 }
 
 func available(d *appsv1.Deployment) bool {
@@ -431,8 +448,13 @@ func deployment(srv *v1alpha1.MulticaServer, component string, replicas *int32, 
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
 	pod.SecurityContext = &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
+	caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+	if component == "postgres" {
+		// The entrypoint chowns PGDATA and switches from root to postgres.
+		caps.Add = []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+	}
 	for i := range pod.Containers {
-		pod.Containers[i].SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: new(false)}
+		pod.Containers[i].SecurityContext = &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: caps}
 	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: componentName(srv, component), Labels: labels},

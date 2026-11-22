@@ -37,6 +37,10 @@ func (e *APIError) Error() string {
 	return msg
 }
 
+// ErrUnreachable wraps a failure to reach the server, e.g. a refused
+// connection while its backend rolls out.
+var ErrUnreachable = errors.New("server unreachable")
+
 // IsNotFound reports whether err is an HTTP 404.
 func IsNotFound(err error) bool { return hasStatus(err, http.StatusNotFound) }
 
@@ -125,7 +129,7 @@ func (c *Client) do(ctx context.Context, method, path, workspaceID string, body,
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err
 		}
-		return fmt.Errorf("multicaapi: %s %s: %w", method, path, err)
+		return fmt.Errorf("multicaapi: %s %s: %w: %w", method, path, ErrUnreachable, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

@@ -16,6 +16,7 @@ import (
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -158,6 +159,16 @@ func report(ctx context.Context, c client.Client, orig client.Object, obj object
 	case rejected(err):
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, v1alpha1.ReasonRejected, err.Error()
 		res.RequeueAfter, err = retryUnresolved, nil
+	case errors.Is(err, multicaapi.ErrUnreachable):
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, v1alpha1.ReasonServerUnreachable, err.Error()
+		res.RequeueAfter, err = retryUnresolved, nil
+	case apierrors.IsConflict(err):
+		// Another write won a race: retry shortly, keeping the condition.
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, v1alpha1.ReasonPending, err.Error()
+		if prev := apiMeta.FindStatusCondition(*obj.StatusConditions(), v1alpha1.ConditionReady); prev != nil {
+			cond = *prev
+		}
+		res, err = ctrl.Result{RequeueAfter: time.Second}, nil
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, v1alpha1.ReasonRemoteError, err.Error()
 		res = ctrl.Result{}

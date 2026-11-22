@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -14,6 +15,14 @@ const (
 	managedAnnotationsAnnotation = "multica-operator.dev/managed-annotations"
 	managedLabelsAnnotation      = "multica-operator.dev/managed-labels"
 )
+
+// applyTemplate stamps t on meta; nil removes what was stamped before.
+func applyTemplate(meta *metav1.ObjectMeta, t *v1alpha1.MetadataTemplate) {
+	if t == nil {
+		t = &v1alpha1.MetadataTemplate{}
+	}
+	applyManagedMetadata(meta, t.Annotations, t.Labels)
+}
 
 // applyManagedMetadata stamps the declared annotations and labels on meta,
 // removing keys it stamped before that are no longer declared. Keys others

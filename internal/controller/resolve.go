@@ -13,6 +13,7 @@ import (
 	"github.com/fayusohenson/multica-operator/internal/provision"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -132,31 +133,23 @@ func adminToken(ctx context.Context, c client.Reader, srv *v1alpha1.MulticaServe
 	return token, err
 }
 
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
 
-// runtimeIDFrom reads a ConfigMap or Secret key, trimmed of surrounding
-// space. The key defaults to "runtimeID".
-func (r *apiReconciler) runtimeIDFrom(ctx context.Context, namespace string, from *v1alpha1.ValueFrom) (string, error) {
-	kind, sel, obj := "ConfigMap", from.ConfigMapKeyRef, client.Object(&corev1.ConfigMap{})
-	if from.SecretKeyRef != nil {
-		kind, sel, obj = "Secret", from.SecretKeyRef, &corev1.Secret{}
-	}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sel.Name}, obj); err != nil {
+// runtimeIDFrom reads a ConfigMap key, trimmed of surrounding space. The key
+// defaults to "runtimeID".
+func (r *apiReconciler) runtimeIDFrom(ctx context.Context, namespace string, from *v1alpha1.ConfigMapValueFrom) (string, error) {
+	sel := from.ConfigMapKeyRef
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sel.Name}, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", parked(v1alpha1.ReasonRuntimeIDUnavailable, retryUnresolved, "%s %q not found", kind, sel.Name)
+			return "", parked(v1alpha1.ReasonRuntimeIDUnavailable, retryUnresolved, "ConfigMap %q not found", sel.Name)
 		}
 		return "", err
 	}
 	key := sel.KeyOr(v1alpha1.DefaultRuntimeIDKey)
-	var v string
-	switch o := obj.(type) {
-	case *corev1.ConfigMap:
-		v = o.Data[key]
-	case *corev1.Secret:
-		v = string(o.Data[key])
-	}
-	if v = strings.TrimSpace(v); v == "" {
-		return "", parked(v1alpha1.ReasonRuntimeIDUnavailable, retryUnresolved, "%s %q has no key %q yet", kind, sel.Name, key)
+	v := strings.TrimSpace(cm.Data[key])
+	if v == "" {
+		return "", parked(v1alpha1.ReasonRuntimeIDUnavailable, retryUnresolved, "ConfigMap %q has no key %q yet", sel.Name, key)
 	}
 	return v, nil
 }
@@ -202,6 +195,12 @@ func (r *apiReconciler) api(ctx context.Context, namespace string, ref v1alpha1.
 		return nil, err
 	}
 	return r.NewClient(multicaapi.Config{BaseURL: srv.Status.ServiceURL, Token: token}), nil
+}
+
+// foreign reports an existing object that owner does not control.
+func foreign(obj, owner client.Object) bool {
+	ref := metav1.GetControllerOf(obj)
+	return obj.GetResourceVersion() != "" && (ref == nil || ref.UID != owner.GetUID())
 }
 
 // remote is a custom resource that references can name.

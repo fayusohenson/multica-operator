@@ -266,7 +266,7 @@ func (r *AutopilotReconciler) applyWebhook(ctx context.Context, api *multicaapi.
 	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if owner := metav1.GetControllerOf(secret); secret.ResourceVersion != "" && (owner == nil || owner.UID != ap.UID) {
+	if foreign(secret, ap) {
 		return parked(v1alpha1.ReasonSecretConflict, retryUnresolved, "Secret %q already exists and is not owned by this MulticaAutopilot", secret.Name)
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
@@ -277,6 +277,7 @@ func (r *AutopilotReconciler) applyWebhook(ctx context.Context, api *multicaapi.
 		if url != "" {
 			secret.Data[secretDataURL] = []byte(url)
 		}
+		applyTemplate(&secret.ObjectMeta, w.SecretTemplate)
 		metav1.SetMetaDataLabel(&secret.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
 		return controllerutil.SetControllerReference(ap, secret, r.Scheme)
 	})

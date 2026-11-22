@@ -123,6 +123,7 @@ spec:
     name: runner
   runtimeIDFrom:
     configMapKeyRef: {name: runner-runtime}
+  agentIDConfigMap: {name: e2e-agent-id}
   name: End to end
   instructions: Reply with "ok".
   # Workflow handoffs and squad autopilots may only use it if public.
@@ -131,6 +132,7 @@ EOF
 ready multicaagent/e2e
 agent=$(kubectl -n "$ns" get multicaagent e2e -o jsonpath='{.status.agentID}')
 [ "$(ok "$runner" GET "/api/agents/$agent" | jq -r .owner_id)" = "$runner_id" ] || fail "agent is not owned by the runner account"
+[ "$(kubectl -n "$ns" get configmap e2e-agent-id -o jsonpath='{.data.agentID}')" = "$agent" ] || fail "agent ID not published"
 
 step "metrics"
 [[ $(kubectl -n "$ns" exec client -- curl -fsS "http://multica.$ns.svc:9090/metrics") == *'# HELP'* ]] || fail "metrics not served"

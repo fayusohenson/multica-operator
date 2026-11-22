@@ -114,6 +114,7 @@ spec:
                   annotations:
                     additionalProperties:
                       type: string
+                    maxProperties: 64
                     type: object
                     x-kubernetes-validations:
                     - message: annotations must not use the multica-operator.dev/
@@ -122,6 +123,7 @@ spec:
                   labels:
                     additionalProperties:
                       type: string
+                    maxProperties: 64
                     type: object
                     x-kubernetes-validations:
                     - message: labels must not use the multica-operator.dev/ prefix

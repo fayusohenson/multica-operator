@@ -278,6 +278,30 @@ spec:
                             and token to.
                           minLength: 1
                           type: string
+                        secretTemplate:
+                          description: SecretTemplate is metadata stamped on the Secret.
+                          properties:
+                            annotations:
+                              additionalProperties:
+                                type: string
+                              maxProperties: 64
+                              type: object
+                              x-kubernetes-validations:
+                              - message: annotations must not use the multica-operator.dev/
+                                  prefix, which the operator reserves
+                                rule: self.all(k, !k.startsWith('multica-operator.dev/'))
+                            labels:
+                              additionalProperties:
+                                type: string
+                              maxProperties: 64
+                              type: object
+                              x-kubernetes-validations:
+                              - message: labels must not use the multica-operator.dev/
+                                  prefix or app.kubernetes.io/managed-by, which the
+                                  operator sets
+                                rule: self.all(k, !k.startsWith('multica-operator.dev/')
+                                  && k != 'app.kubernetes.io/managed-by')
+                          type: object
                         signingSecretRef:
                           description: |-
                             SigningSecretRef selects a secret, under key "signingSecret" by
@@ -305,6 +329,7 @@ spec:
                   x-kubernetes-validations:
                   - message: exactly one of schedule and webhook must be set
                     rule: has(self.schedule) != has(self.webhook)
+                maxItems: 20
                 type: array
                 x-kubernetes-list-map-keys:
                 - name

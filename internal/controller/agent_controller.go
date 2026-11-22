@@ -6,8 +6,13 @@ import (
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const agentFinalizer = "multica-operator.dev/agent"
@@ -108,6 +113,9 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 		agt.Status.AgentID, agt.Status.Adopted = got.ID, adopted
 	}
 
+	if err := r.publishID(ctx, agt); err != nil {
+		return err
+	}
 	if got.ArchivedAt != nil {
 		if err := api.RestoreAgent(ctx, wsID, got.ID); err != nil && !multicaapi.IsConflict(err) {
 			return err
@@ -119,6 +127,28 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 		}
 	}
 	return converge(desired, got, func() (multicaapi.Agent, error) { return api.UpdateAgent(ctx, wsID, got.ID, desired) })
+}
+
+// publishID writes the agent ID to spec.agentIDConfigMap.
+func (r *AgentReconciler) publishID(ctx context.Context, agt *v1alpha1.MulticaAgent) error {
+	ref := agt.Spec.AgentIDConfigMap
+	if ref == nil {
+		return nil
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: agt.Namespace}}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if foreign(cm, agt) {
+		return parked(v1alpha1.ReasonConfigMapConflict, retryUnresolved, "ConfigMap %q already exists and is not owned by this MulticaAgent", cm.Name)
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		cm.Data = map[string]string{v1alpha1.AgentIDKey: agt.Status.AgentID}
+		applyTemplate(&cm.ObjectMeta, ref.Template)
+		metav1.SetMetaDataLabel(&cm.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
+		return controllerutil.SetControllerReference(agt, cm, r.Scheme)
+	})
+	return err
 }
 
 // createAgent creates the agent, or with policy Adopt returns the

@@ -78,6 +78,21 @@ type MulticaRef struct {
 	ID string `json:"id,omitempty"`
 }
 
+// MetadataTemplate is metadata stamped on a Secret or ConfigMap the operator
+// writes. Only these keys are managed: keys others write are left alone, and
+// a key dropped here is removed from the object.
+type MetadataTemplate struct {
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('multica-operator.dev/'))",message="annotations must not use the multica-operator.dev/ prefix, which the operator reserves"
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('multica-operator.dev/') && k != 'app.kubernetes.io/managed-by')",message="labels must not use the multica-operator.dev/ prefix or app.kubernetes.io/managed-by, which the operator sets"
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
 // LocalObjectReference names an object in the same namespace.
 type LocalObjectReference struct {
 	// +kubebuilder:validation:MinLength=1
@@ -104,14 +119,10 @@ func (s KeySelector) KeyOr(def string) string {
 	return s.Key
 }
 
-// ValueFrom selects a ConfigMap or Secret key in the same namespace.
-// +kubebuilder:validation:XValidation:rule="has(self.configMapKeyRef) != has(self.secretKeyRef)",message="exactly one of configMapKeyRef and secretKeyRef must be set"
-type ValueFrom struct {
-	// +optional
-	ConfigMapKeyRef *KeySelector `json:"configMapKeyRef,omitempty"`
-
-	// +optional
-	SecretKeyRef *KeySelector `json:"secretKeyRef,omitempty"`
+// ConfigMapValueFrom selects a ConfigMap key in the same namespace. It is not
+// a Secret, because the value is published in status.
+type ConfigMapValueFrom struct {
+	ConfigMapKeyRef KeySelector `json:"configMapKeyRef"`
 }
 
 // ConditionReady is the condition every kind reports.
@@ -167,6 +178,9 @@ const (
 	// ReasonSecretConflict reports a Secret the resource writes that exists
 	// and is not owned by it.
 	ReasonSecretConflict = "SecretConflict"
+	// ReasonConfigMapConflict reports a ConfigMap the resource writes that
+	// exists and is not owned by it.
+	ReasonConfigMapConflict = "ConfigMapConflict"
 	// ReasonConflict reports a remote object this resource did not create
 	// with its identity (adoptionPolicy Never), one the admin account cannot
 	// access, or a MulticaMember that declares the same email in the same
@@ -195,6 +209,9 @@ const (
 	// ReasonPausedByServer reports an autopilot the server paused, e.g.
 	// because its agent lost its runtime. Resume it in Multica.
 	ReasonPausedByServer = "PausedByServer"
+	// ReasonServerUnreachable reports a Multica API that cannot be reached,
+	// e.g. while the backend rolls out. It is retried every minute.
+	ReasonServerUnreachable = "ServerUnreachable"
 	// ReasonRejected reports a request the server refused with an HTTP 4xx
 	// status, e.g. an invalid field, a missing permission, or a disabled
 	// feature. It is retried every minute.
@@ -211,6 +228,9 @@ const (
 
 // DefaultRuntimeIDKey is the runtimeIDFrom key read when key is unset.
 const DefaultRuntimeIDKey = "runtimeID"
+
+// AgentIDKey is the agentIDConfigMap key holding the agent ID.
+const AgentIDKey = "agentID"
 
 // TokenIDAnnotation records the remote PAT ID on its owned Secret.
 const TokenIDAnnotation = "multica-operator.dev/token-id"

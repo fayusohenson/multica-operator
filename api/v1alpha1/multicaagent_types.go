@@ -53,12 +53,18 @@ type MulticaAgentSpec struct {
 	// +optional
 	RuntimeID string `json:"runtimeID,omitempty"`
 
-	// RuntimeIDFrom reads the runtime ID from a ConfigMap or Secret key in the
-	// same namespace, e.g. one a runtime's controller writes when it
+	// RuntimeIDFrom reads the runtime ID from a ConfigMap key in the same
+	// namespace, e.g. one a runtime's controller writes when it
 	// registers. The key defaults to "runtimeID". Changes rebind the agent
 	// within 10 minutes.
 	// +optional
-	RuntimeIDFrom *ValueFrom `json:"runtimeIDFrom,omitempty"`
+	RuntimeIDFrom *ConfigMapValueFrom `json:"runtimeIDFrom,omitempty"`
+
+	// AgentIDConfigMap is a ConfigMap in the same namespace that the
+	// operator writes the agent ID to under key "agentID", e.g. for a runtime
+	// that binds agents by ID.
+	// +optional
+	AgentIDConfigMap *AgentIDConfigMap `json:"agentIDConfigMap,omitempty"`
 
 	// Name is unique within the workspace.
 	// +kubebuilder:validation:MinLength=1
@@ -130,6 +136,16 @@ type MulticaAgentSpec struct {
 	// +kubebuilder:default=Archive
 	// +optional
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+}
+
+// AgentIDConfigMap is a ConfigMap the operator owns and writes the agent ID
+// to.
+type AgentIDConfigMap struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// +optional
+	Template *MetadataTemplate `json:"template,omitempty"`
 }
 
 // MulticaAgentStatus defines the observed state of an agent.

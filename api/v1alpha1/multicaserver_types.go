@@ -10,7 +10,7 @@ import (
 // (image, and optionally the web frontend and an embedded PostgreSQL), or an
 // external one it connects to.
 // +kubebuilder:validation:XValidation:rule="has(self.external) != has(self.image)",message="exactly one of external and image must be set"
-// +kubebuilder:validation:XValidation:rule="!has(self.external) || !(has(self.replicas) || has(self.secretRef) || has(self.env) || has(self.resources) || has(self.uploads) || has(self.postgres) || has(self.web) || has(self.adminTokenSecretRef) || has(self.adminAccount) || has(self.publicURL) || has(self.metrics))",message="external servers are not deployed: unset replicas, secretRef, env, resources, uploads, postgres, web, adminTokenSecretRef, adminAccount, publicURL, and metrics"
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || !(has(self.replicas) || has(self.secretRef) || has(self.env) || has(self.resources) || has(self.uploads) || has(self.postgres) || has(self.web) || has(self.adminTokenSecretRef) || has(self.adminTokenSecretTemplate) || has(self.adminAccount) || has(self.publicURL) || has(self.metrics))",message="external servers are not deployed: unset replicas, secretRef, env, resources, uploads, postgres, web, adminTokenSecretRef, adminTokenSecretTemplate, adminAccount, publicURL, and metrics"
 // +kubebuilder:validation:XValidation:rule="has(self.external) || has(self.secretRef)",message="secretRef is required with image"
 // +kubebuilder:validation:XValidation:rule="!has(self.uploads) || !has(self.replicas) || self.replicas <= 1",message="uploads is a ReadWriteOnce claim; configure S3 instead to run more than one replica"
 type MulticaServerSpec struct {
@@ -85,6 +85,11 @@ type MulticaServerSpec struct {
 	// operator creates.
 	// +optional
 	AdminTokenSecretRef *KeySelector `json:"adminTokenSecretRef,omitempty"`
+
+	// AdminTokenSecretTemplate is metadata stamped on the admin token Secret
+	// the operator creates.
+	// +optional
+	AdminTokenSecretTemplate *MetadataTemplate `json:"adminTokenSecretTemplate,omitempty"`
 
 	// AdminAccount configures the account the operator creates.
 	// +optional

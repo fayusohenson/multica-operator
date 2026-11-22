@@ -98,6 +98,31 @@ spec:
                 required:
                 - name
                 type: object
+              adminTokenSecretTemplate:
+                description: |-
+                  AdminTokenSecretTemplate is metadata stamped on the admin token Secret
+                  the operator creates.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                    x-kubernetes-validations:
+                    - message: annotations must not use the multica-operator.dev/
+                        prefix, which the operator reserves
+                      rule: self.all(k, !k.startsWith('multica-operator.dev/'))
+                  labels:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                    x-kubernetes-validations:
+                    - message: labels must not use the multica-operator.dev/ prefix
+                        or app.kubernetes.io/managed-by, which the operator sets
+                      rule: self.all(k, !k.startsWith('multica-operator.dev/') &&
+                        k != 'app.kubernetes.io/managed-by')
+                type: object
               env:
                 description: |-
                   Env is extra backend environment (e.g. REDIS_URL). Entries override
@@ -756,12 +781,12 @@ spec:
             - message: exactly one of external and image must be set
               rule: has(self.external) != has(self.image)
             - message: 'external servers are not deployed: unset replicas, secretRef,
-                env, resources, uploads, postgres, web, adminTokenSecretRef, adminAccount,
-                publicURL, and metrics'
+                env, resources, uploads, postgres, web, adminTokenSecretRef, adminTokenSecretTemplate,
+                adminAccount, publicURL, and metrics'
               rule: '!has(self.external) || !(has(self.replicas) || has(self.secretRef)
                 || has(self.env) || has(self.resources) || has(self.uploads) || has(self.postgres)
-                || has(self.web) || has(self.adminTokenSecretRef) || has(self.adminAccount)
-                || has(self.publicURL) || has(self.metrics))'
+                || has(self.web) || has(self.adminTokenSecretRef) || has(self.adminTokenSecretTemplate)
+                || has(self.adminAccount) || has(self.publicURL) || has(self.metrics))'
             - message: secretRef is required with image
               rule: has(self.external) || has(self.secretRef)
             - message: uploads is a ReadWriteOnce claim; configure S3 instead to run
