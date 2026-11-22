@@ -1,0 +1,284 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: multicaissueworkflows.multica-operator.dev
+spec:
+  group: multica-operator.dev
+  names:
+    categories:
+    - multica
+    kind: MulticaIssueWorkflow
+    listKind: MulticaIssueWorkflowList
+    plural: multicaissueworkflows
+    shortNames:
+    - mflow
+    singular: multicaissueworkflow
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.workflowID
+      name: WorkflowID
+      type: string
+    - jsonPath: .spec.name
+      name: Name
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MulticaIssueWorkflow manages an issue workflow: the statuses of the
+          issues of the projects using it, and who each status hands them to.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MulticaIssueWorkflowSpec defines the desired state of an issue workflow.
+              Unset fields are left as they are remotely.
+            properties:
+              adoptionPolicy:
+                default: Never
+                description: |-
+                  AdoptionPolicy applies when a workflow with the name exists that this
+                  resource did not create.
+                enum:
+                - Never
+                - Adopt
+                type: string
+              deletionPolicy:
+                default: Orphan
+                description: |-
+                  DeletionPolicy applies when this resource is deleted. Orphan (default)
+                  keeps the workflow; Delete removes it once no project uses it,
+                  reporting InUse until then.
+                enum:
+                - Orphan
+                - Delete
+                type: string
+              description:
+                maxLength: 256
+                type: string
+              name:
+                description: |-
+                  Name is unique, ignoring case, in the workspace and identifies the
+                  workflow.
+                maxLength: 64
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: the Default workflow is not managed
+                  rule: self.lowerAscii() != 'default'
+              serverRef:
+                description: MulticaServerRef names a MulticaServer in the same namespace.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: serverRef is immutable; recreate the resource
+                  rule: self == oldSelf
+              statusMapping:
+                additionalProperties:
+                  type: string
+                description: |-
+                  StatusMapping moves issues off a status this workflow drops, or lacks
+                  when a MulticaProject switches to it, keyed by that status. Without
+                  it, such changes report StatusMappingRequired.
+                type: object
+              steps:
+                description: |-
+                  Steps replaces the workflow's steps, in board order. Todo, done, and
+                  cancelled are added when missing; backlog and todo come first, and
+                  blocked, done, and cancelled last.
+                items:
+                  description: WorkflowStep is a status of the workflow and its handoff.
+                  properties:
+                    back:
+                      description: Back is the status the handler moves issues to
+                        when sending them back.
+                      type: string
+                    handler:
+                      description: |-
+                        Handler receives issues entering the status; unset hands them to no
+                        one. Backlog, done, and cancelled have none.
+                      properties:
+                        id:
+                          description: ID is an agent, squad, or user ID.
+                          minLength: 1
+                          type: string
+                        name:
+                          description: Name is a MulticaAgent, MulticaSquad, or MulticaMember,
+                            as type says.
+                          minLength: 1
+                          type: string
+                        type:
+                          description: WorkflowHandlerType is who a workflow step
+                            hands its issues to.
+                          enum:
+                          - None
+                          - Agent
+                          - Squad
+                          - Member
+                          - ProjectLead
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: name or id is required for, and only for, Agent,
+                          Squad, and Member
+                        rule: (self.type in ['Agent', 'Squad', 'Member']) == (has(self.name)
+                          || has(self.id))
+                      - message: set at most one of name and id
+                        rule: '!(has(self.name) && has(self.id))'
+                    instructions:
+                      description: Instructions are given to the handler.
+                      maxLength: 8000
+                      type: string
+                    next:
+                      description: Next is the status the handler moves issues to
+                        when done.
+                      type: string
+                    status:
+                      description: Status is the key of a built-in status or a MulticaIssueStatus.
+                      minLength: 1
+                      type: string
+                  required:
+                  - status
+                  type: object
+                maxItems: 50
+                type: array
+                x-kubernetes-list-map-keys:
+                - status
+                x-kubernetes-list-type: map
+              workspaceRef:
+                description: |-
+                  MulticaWorkspaceRef selects a workspace: a MulticaWorkspace in the same
+                  namespace, or a literal workspace ID.
+                properties:
+                  name:
+                    description: Name of a MulticaWorkspace in the same namespace.
+                    minLength: 1
+                    type: string
+                  workspaceID:
+                    description: WorkspaceID is a literal workspace ID.
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: workspaceRef is immutable; recreate the resource
+                  rule: self == oldSelf
+                - message: exactly one of name and workspaceID must be set
+                  rule: has(self.name) != has(self.workspaceID)
+            required:
+            - name
+            - serverRef
+            - workspaceRef
+            type: object
+          status:
+            description: MulticaIssueWorkflowStatus defines the observed state of
+              a workflow.
+            properties:
+              adopted:
+                description: Adopted reports a workflow this resource did not create.
+                type: boolean
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              workflowID:
+                type: string
+              workspaceID:
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

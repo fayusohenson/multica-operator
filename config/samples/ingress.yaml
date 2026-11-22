@@ -1,0 +1,40 @@
+# Exposes the installation in environment.yaml at https://multica.example.com.
+# WebSockets, live collaboration, and local uploads go to the backend; the
+# frontend proxies everything else. Use one of the two objects.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: multica
+  namespace: multica
+spec:
+  tls:
+    - hosts: [multica.example.com]
+      secretName: multica-public-tls
+  rules:
+    - host: multica.example.com
+      http:
+        paths:
+          - {path: /ws, pathType: Prefix, backend: {service: {name: multica, port: {name: http}}}}
+          - {path: /collab, pathType: Prefix, backend: {service: {name: multica, port: {name: http}}}}
+          - {path: /uploads, pathType: Prefix, backend: {service: {name: multica, port: {name: http}}}}
+          - {path: /, pathType: Prefix, backend: {service: {name: multica-web, port: {name: http}}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: multica
+  namespace: multica
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway
+  hostnames: [multica.example.com]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /ws}
+        - path: {type: PathPrefix, value: /collab}
+        - path: {type: PathPrefix, value: /uploads}
+      backendRefs:
+        - {name: multica, port: 8080}
+    - backendRefs:
+        - {name: multica-web, port: 3000}

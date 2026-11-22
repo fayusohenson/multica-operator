@@ -1,0 +1,313 @@
+package controller
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/fayusohenson/multica-operator/api/v1alpha1"
+	"github.com/fayusohenson/multica-operator/internal/multicaapi"
+	corev1 "k8s.io/api/core/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+)
+
+func agent(name string) *v1alpha1.MulticaAgent {
+	return &v1alpha1.MulticaAgent{
+		ObjectMeta: meta(name),
+		Spec: v1alpha1.MulticaAgentSpec{
+			ServerRef:    new(serverRef()),
+			WorkspaceRef: &v1alpha1.MulticaWorkspaceRef{WorkspaceID: "ws-1"},
+			RuntimeID:    "rt-1",
+			Name:         "Reviewer",
+			Instructions: "Review pull requests.",
+			ConversationStarters: []v1alpha1.ConversationStarter{
+				{Label: "Review", Prompt: "Review the open pull request."},
+			},
+		},
+	}
+}
+
+func TestAgentBindsRuntime(t *testing.T) {
+	e := newEnv(t, agent("reviewer"))
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonReady)
+	remote, _ := e.srv.Agent(agt.Status.AgentID)
+	if remote.RuntimeID != "rt-1" || agt.Status.RuntimeID != "rt-1" || agt.Status.WorkspaceID != "ws-1" {
+		t.Fatalf("remote %+v, status %+v", remote, agt.Status)
+	}
+	if n := e.count(http.MethodPut, "/api/agents"); n != 0 {
+		t.Fatalf("%d updates without drift", n)
+	}
+}
+
+func TestAgentDriftAndRebinding(t *testing.T) {
+	e := newEnv(t, agent("reviewer"))
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	agt.Spec.RuntimeID = "rt-2"
+	agt.Spec.Model = "anthropic/claude"
+	agt.Spec.PermissionMode = v1alpha1.AgentPermissionModePublicTo
+	e.update(&agt)
+	e.mustReconcile(r, "reviewer")
+
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-2" || remote.Model != "anthropic/claude" || remote.PermissionMode != "public_to" {
+		t.Fatalf("remote %+v", remote)
+	}
+}
+
+func TestAgentSkills(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.SkillIDs = &[]string{"b", "a"}
+	e := newEnv(t, obj)
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+	e.mustReconcile(r, "reviewer")
+	if n := e.count(http.MethodPut, "/api/agents"); n != 0 {
+		t.Fatalf("skills attached at create were set again (%d PUTs)", n)
+	}
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	agt.Spec.SkillIDs = &[]string{"c"}
+	e.update(&agt)
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); len(remote.Skills) != 1 || remote.Skills[0].ID != "c" {
+		t.Fatalf("skills %+v", remote.Skills)
+	}
+
+	// Unset leaves the remote skills alone.
+	e.get("reviewer", &agt)
+	agt.Spec.SkillIDs = nil
+	e.update(&agt)
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); len(remote.Skills) != 1 {
+		t.Fatalf("unset skillIDs changed skills: %+v", remote.Skills)
+	}
+
+	// [] detaches all, and survives the operator's own updates.
+	e.get("reviewer", &agt)
+	agt.Spec.SkillIDs = &[]string{}
+	e.update(&agt)
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); len(remote.Skills) != 0 {
+		t.Fatalf("skillIDs [] kept skills: %+v", remote.Skills)
+	}
+	e.get("reviewer", &agt)
+	if agt.Spec.SkillIDs == nil {
+		t.Fatal("skillIDs [] was dropped")
+	}
+}
+
+func TestAgentExistingNameConflicts(t *testing.T) {
+	e := newEnv(t, agent("reviewer"))
+	existing, err := e.api().CreateAgent(t.Context(), "ws-1", multicaapi.AgentRequest{Name: "Reviewer", RuntimeID: "rt-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonConflict)
+	if remote, _ := e.srv.Agent(existing.ID); remote.Instructions != "" || agt.Status.AgentID != "" {
+		t.Fatalf("an agent this resource did not create was modified: %+v", remote)
+	}
+
+	// Deleting it leaves the agent alone.
+	e.delete(&agt)
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(existing.ID); remote.ArchivedAt != nil {
+		t.Fatal("an agent this resource did not create was archived")
+	}
+}
+
+func TestAgentAdoptsExistingName(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.AdoptionPolicy = v1alpha1.AdoptionPolicyAdopt
+	e := newEnv(t, obj)
+	existing, err := e.api().CreateAgent(t.Context(), "ws-1", multicaapi.AgentRequest{Name: "Reviewer", RuntimeID: "rt-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(&AgentReconciler{e.base()}, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	if agt.Status.AgentID != existing.ID || !agt.Status.Adopted {
+		t.Fatalf("adopted %q (%v), want %q", agt.Status.AgentID, agt.Status.Adopted, existing.ID)
+	}
+	if remote, _ := e.srv.Agent(existing.ID); remote.Instructions != "Review pull requests." {
+		t.Fatalf("adopted agent not updated: %+v", remote)
+	}
+}
+
+func TestAgentDeletionPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		policy       v1alpha1.DeletionPolicy
+		wantArchived bool
+	}{{v1alpha1.DeletionPolicyArchive, true}, {v1alpha1.DeletionPolicyOrphan, false}} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			obj := agent("reviewer")
+			obj.Spec.DeletionPolicy = tc.policy
+			e := newEnv(t, obj)
+			r := &AgentReconciler{e.base()}
+			e.mustReconcile(r, "reviewer")
+
+			var agt v1alpha1.MulticaAgent
+			e.get("reviewer", &agt)
+			e.delete(&agt)
+			e.mustReconcile(r, "reviewer")
+
+			if remote, _ := e.srv.Agent(agt.Status.AgentID); (remote.ArchivedAt != nil) != tc.wantArchived {
+				t.Fatalf("archived = %v, want %v", remote.ArchivedAt != nil, tc.wantArchived)
+			}
+			if e.exists("reviewer", &v1alpha1.MulticaAgent{}) {
+				t.Fatal("finalizer not released")
+			}
+		})
+	}
+}
+
+func TestAgentDeletionToleratesArchivedRemote(t *testing.T) {
+	e := newEnv(t, agent("reviewer"))
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	if err := e.api().ArchiveAgent(t.Context(), "ws-1", agt.Status.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	e.delete(&agt)
+	e.mustReconcile(r, "reviewer")
+	if e.exists("reviewer", &v1alpha1.MulticaAgent{}) {
+		t.Fatal("finalizer not released")
+	}
+}
+
+func TestAgentArchivedOutOfBandIsRestored(t *testing.T) {
+	e := newEnv(t, agent("reviewer"))
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	if err := e.api().ArchiveAgent(t.Context(), "ws-1", agt.Status.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.ArchivedAt != nil {
+		t.Fatal("archived agent not restored")
+	}
+}
+
+func TestAgentReportsFieldsTheServerNormalizes(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.ConversationStarters[0].Prompt = "Review the open pull request.\n"
+	e := newEnv(t, obj)
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonNotConverged)
+	if c := apiMeta.FindStatusCondition(agt.Status.Conditions, v1alpha1.ConditionReady); !strings.Contains(c.Message, "conversation_starters") {
+		t.Fatalf("message %q", c.Message)
+	}
+}
+
+func TestAgentAsServiceAccount(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.ServerRef, obj.Spec.WorkspaceRef = nil, nil
+	obj.Spec.AccountRef = &v1alpha1.MulticaAccountRef{Name: "runner"}
+	e := newEnv(t, obj, serviceAccount("runner"), readyServer(), serverSecret(), readyWorkspace())
+	sr := &ServiceAccountReconciler{e.base()}
+	e.mustReconcile(sr, "runner")
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonReady)
+	var control corev1.Secret
+	e.get("runner-control", &control)
+	last := e.srv.Requests()[len(e.srv.Requests())-1]
+	if last.Authorization != "Bearer "+string(control.Data[v1alpha1.SecretDataToken]) || last.WorkspaceID != "ws-1" {
+		t.Fatalf("agent not managed as the service account: %+v", last)
+	}
+
+	// Deleted together, the account outlives the agent's cleanup.
+	var sa v1alpha1.MulticaServiceAccount
+	e.get("runner", &sa)
+	e.delete(&sa)
+	e.delete(&agt)
+	e.mustReconcile(sr, "runner")
+	e.get("runner", &sa)
+	wantReady(t, &sa, v1alpha1.ReasonInUse)
+	if rec, _ := e.srv.Token(control.Annotations[v1alpha1.TokenIDAnnotation]); rec.Revoked {
+		t.Fatal("the control token was revoked before the agent was archived")
+	}
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.ArchivedAt == nil {
+		t.Fatal("agent not archived as the service account")
+	}
+	e.mustReconcile(sr, "runner")
+	if e.exists("runner", &v1alpha1.MulticaServiceAccount{}) {
+		t.Fatal("account not deleted after its agent")
+	}
+}
+
+func TestAgentRuntimeIDFrom(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.RuntimeID = ""
+	obj.Spec.RuntimeIDFrom = &v1alpha1.ValueFrom{ConfigMapKeyRef: &v1alpha1.KeySelector{Name: "runtime"}}
+	e := newEnv(t, obj)
+	r := &AgentReconciler{e.base()}
+	res, err := e.reconcile(r, "reviewer")
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("want a parked retry, got %+v %v", res, err)
+	}
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonRuntimeIDUnavailable)
+
+	cm := &corev1.ConfigMap{ObjectMeta: meta("runtime"), Data: map[string]string{"runtimeID": "rt-1\n"}}
+	if err := e.c.Create(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonReady)
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-1" {
+		t.Fatalf("runtime %q", remote.RuntimeID)
+	}
+
+	cm.Data["runtimeID"] = "rt-2"
+	if err := e.c.Update(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-2" {
+		t.Fatalf("runtime %q after the ConfigMap changed", remote.RuntimeID)
+	}
+
+	e.get("reviewer", &agt)
+	agt.Spec.RuntimeIDFrom = &v1alpha1.ValueFrom{SecretKeyRef: &v1alpha1.KeySelector{Name: "runtime", Key: "id"}}
+	e.update(&agt)
+	if err := e.c.Create(t.Context(), &corev1.Secret{ObjectMeta: meta("runtime"), Data: map[string][]byte{"id": []byte("rt-3")}}); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-3" {
+		t.Fatalf("runtime %q from the Secret", remote.RuntimeID)
+	}
+}

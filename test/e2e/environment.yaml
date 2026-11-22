@@ -1,0 +1,64 @@
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServer
+metadata:
+  name: multica
+  namespace: multica
+spec:
+  image: ghcr.io/multica-ai/multica-backend:v0.11.1
+  secretRef:
+    name: multica
+  publicURL: https://multica.example.com
+  postgres:
+    storage:
+      size: 1Gi
+  uploads:
+    size: 1Gi
+  metrics: {}
+  web:
+    image: ghcr.io/multica-ai/multica-web:v0.11.1
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaWorkspace
+metadata:
+  name: e2e
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  name: End to end
+  issuePrefix: E2E
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaProject
+metadata:
+  name: e2e
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: e2e
+  title: End to end
+  deletionPolicy: Delete
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServiceAccount
+metadata:
+  name: runner
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: e2e
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaToken
+metadata:
+  name: runner
+  namespace: multica
+spec:
+  accountRef:
+    name: runner
+  name: runner
+  secretName: runner-token

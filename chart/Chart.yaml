@@ -1,0 +1,10 @@
+apiVersion: v2
+name: multica-operator
+description: Deploys Multica and manages its workspaces, members, service accounts, tokens, agents, and projects
+home: https://github.com/fayusohenson/multica-operator
+sources:
+  - https://github.com/fayusohenson/multica-operator
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">= 1.29.0"

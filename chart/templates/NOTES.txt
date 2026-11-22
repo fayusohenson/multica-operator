@@ -1,0 +1,2 @@
+multica-operator is installed in namespace {{ .Release.Namespace }}.
+See config/samples/environment.yaml in the repository for an example.

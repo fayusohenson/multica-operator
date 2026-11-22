@@ -1,0 +1,27 @@
+version: "2"
+
+linters:
+  enable:
+    - errorlint
+    - godot
+    - modernize
+    - perfsprint
+    - revive
+  settings:
+    godot:
+      scope: declarations
+  exclusions:
+    rules:
+      - path: zz_generated\.deepcopy\.go
+        linters: [godot, revive]
+      - path: _test\.go
+        linters: [revive]
+        text: exported
+      # The suggested elided literal does not compile yet.
+      - linters: [modernize]
+        text: embedded field type can be removed
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

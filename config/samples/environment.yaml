@@ -1,0 +1,282 @@
+# A self-hosted Multica installation and its contents. Apply in any order.
+#
+# Before applying, create the server Secret:
+#   kubectl -n multica create secret generic multica \
+#     --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+#     --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 16)" \
+#     --from-literal=RESEND_API_KEY=re_...
+#
+# Email (Resend or SMTP) is needed to sign in; see Configuration in the README.
+#
+# The operator creates its own account and stores its token in multica-admin.
+# Expose the multica and multica-web Services at publicURL, as in ingress.yaml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: multica
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServer
+metadata:
+  name: multica
+  namespace: multica
+spec:
+  image: ghcr.io/multica-ai/multica-backend:v0.11.1
+  secretRef:
+    name: multica
+  publicURL: https://multica.example.com
+  postgres:
+    storage:
+      size: 20Gi
+  uploads:
+    size: 5Gi
+  web:
+    image: ghcr.io/multica-ai/multica-web:v0.11.1
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaWorkspace
+metadata:
+  name: operations
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  name: Operations
+  issuePrefix: OPS
+  context: |
+    Team conventions given to every agent in this workspace.
+---
+# Invites a person as a workspace admin. Ready reports Invited until they
+# sign in and accept; a declined invitation is re-sent once it would have
+# expired.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaMember
+metadata:
+  name: ada
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  email: ada@example.com
+  role: Admin
+---
+# The identity of the workspace's runners. Its token Secret holds "token" and
+# "workspaceID", which a runner registers its runtimes with.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServiceAccount
+metadata:
+  name: operations-runner
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaToken
+metadata:
+  name: operations-runner
+  namespace: multica
+spec:
+  accountRef:
+    name: operations-runner
+  name: operations-runner
+  secretName: operations-runner-token
+  # kubernetes-reflector mirrors the Secret into the runners namespace.
+  secretTemplate:
+    annotations:
+      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: runners
+      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+      reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: runners
+---
+# An agent created as the runner account, so it may use the runtime the
+# runner registered. Its ID is read from the "runtimeID" key of a ConfigMap
+# in this namespace that the runner's controller writes (mirrored here if the
+# runner runs elsewhere); a literal runtimeID works too.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaAgent
+metadata:
+  name: frontend-reviewer
+  namespace: multica
+spec:
+  accountRef:
+    name: operations-runner
+  runtimeIDFrom:
+    configMapKeyRef: {name: operations-runner-runtime, key: runtimeID}
+  name: Frontend Reviewer
+  # Lets the squad, workflow, and autopilot below use it.
+  permissionMode: PublicTo
+  instructions: |
+    Review frontend pull requests and post findings as issue comments.
+  conversationStarters:
+    - label: Review a PR
+      prompt: Review the most relevant open pull request.
+  skillRefs:
+    - name: code-review
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaSkill
+metadata:
+  name: code-review
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: code-review
+  description: How this team reviews code.
+  content: |
+    Check tests first, then readability. Post one comment per finding.
+  files:
+    - path: checklist.md
+      content: |
+        - Tests cover the change
+        - No secrets in the diff
+---
+# Issues assigned to the squad go to its leader, who delegates to members.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaSquad
+metadata:
+  name: frontend
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: Frontend
+  leader:
+    name: frontend-reviewer
+  members:
+    - user: {name: ada}
+      role: approver
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaProject
+metadata:
+  name: pricing-revamp
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  title: Pricing revamp
+  priority: High
+  dueDate: "2027-01-31"
+  workflowRef:
+    name: delivery
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaIssueStatus
+metadata:
+  name: qa
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  key: qa
+  name: QA
+  category: Started
+  color: "#f59e0b"
+---
+# Issues entering qa go to the frontend squad; done, todo, and cancelled
+# are added.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaIssueWorkflow
+metadata:
+  name: delivery
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: Delivery
+  steps:
+    - status: todo
+    - status: in_progress
+    - status: qa
+      handler: {type: Squad, name: frontend}
+      instructions: Verify the change against the issue.
+      next: done
+      back: in_progress
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaLabel
+metadata:
+  name: customer-facing
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: customer-facing
+  color: "#ef4444"
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaProperty
+metadata:
+  name: severity
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: Severity
+  type: Select
+  options:
+    - {name: Low, color: "#22c55e"}
+    - {name: High, color: "#ef4444"}
+---
+# Each weekday morning the agent files and works an issue. The webhook's URL
+# and token are written to the triage-webhook Secret.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaAutopilot
+metadata:
+  name: triage
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  title: Morning triage
+  description: Triage issues opened since yesterday and label them.
+  assignee:
+    agent: {name: frontend-reviewer}
+  project:
+    name: pricing-revamp
+  triggers:
+    - name: weekdays
+      schedule: {cron: "0 9 * * 1-5", timezone: Europe/Berlin}
+    - name: github
+      webhook:
+        provider: GitHub
+        secretName: triage-webhook
+        eventFilters:
+          - event: issues
+            actions: [opened]
+---
+# An installation the operator does not run. Resources reference it by name
+# like any other MulticaServer; service accounts need a deployed one. Create
+# the hosted-admin Secret with an admin's personal access token under "token".
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServer
+metadata:
+  name: hosted
+  namespace: multica
+spec:
+  external:
+    url: https://api.multica.example.com
+    adminTokenSecretRef:
+      name: hosted-admin

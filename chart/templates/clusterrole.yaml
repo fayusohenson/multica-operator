@@ -1,0 +1,121 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "multica-operator.fullname" . }}
+  labels:
+    {{- include "multica-operator.labels" . | nindent 4 }}
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  - services
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - multica-operator.dev
+  resources:
+  - multicaagents
+  - multicaautopilots
+  - multicaissuestatuses
+  - multicaissueworkflows
+  - multicalabels
+  - multicamembers
+  - multicaprojects
+  - multicaproperties
+  - multicaservers
+  - multicaserviceaccounts
+  - multicaskills
+  - multicasquads
+  - multicatokens
+  - multicaworkspaces
+  verbs:
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - multica-operator.dev
+  resources:
+  - multicaagents/finalizers
+  - multicaautopilots/finalizers
+  - multicaissuestatuses/finalizers
+  - multicaissueworkflows/finalizers
+  - multicalabels/finalizers
+  - multicamembers/finalizers
+  - multicaprojects/finalizers
+  - multicaproperties/finalizers
+  - multicaservers/finalizers
+  - multicaserviceaccounts/finalizers
+  - multicaskills/finalizers
+  - multicasquads/finalizers
+  - multicatokens/finalizers
+  - multicaworkspaces/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - multica-operator.dev
+  resources:
+  - multicaagents/status
+  - multicaautopilots/status
+  - multicaissuestatuses/status
+  - multicaissueworkflows/status
+  - multicalabels/status
+  - multicamembers/status
+  - multicaprojects/status
+  - multicaproperties/status
+  - multicaservers/status
+  - multicaserviceaccounts/status
+  - multicaskills/status
+  - multicasquads/status
+  - multicatokens/status
+  - multicaworkspaces/status
+  verbs:
+  - get
+  - patch

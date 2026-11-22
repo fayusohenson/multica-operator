@@ -1,0 +1,408 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: multicaautopilots.multica-operator.dev
+spec:
+  group: multica-operator.dev
+  names:
+    categories:
+    - multica
+    kind: MulticaAutopilot
+    listKind: MulticaAutopilotList
+    plural: multicaautopilots
+    shortNames:
+    - mauto
+    singular: multicaautopilot
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.autopilotID
+      name: AutopilotID
+      type: string
+    - jsonPath: .spec.title
+      name: Title
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MulticaAutopilot manages an autopilot: recurring work an agent or squad
+          runs on a schedule or webhook.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MulticaAutopilotSpec defines the desired state of an autopilot. Unset
+              fields are left as they are remotely.
+            properties:
+              assignee:
+                description: Assignee runs the autopilot. An agent needs a runtime.
+                properties:
+                  agent:
+                    description: Agent is a MulticaAgent or an agent ID.
+                    properties:
+                      id:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: exactly one of name and id must be set
+                      rule: has(self.name) != has(self.id)
+                  squad:
+                    description: Squad is a MulticaSquad or a squad ID; its leader
+                      runs.
+                    properties:
+                      id:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: exactly one of name and id must be set
+                      rule: has(self.name) != has(self.id)
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of agent and squad must be set
+                  rule: has(self.agent) != has(self.squad)
+              deletionPolicy:
+                default: Archive
+                description: |-
+                  DeletionPolicy applies when this resource is deleted. Archive (default)
+                  stops the autopilot and keeps its runs.
+                enum:
+                - Orphan
+                - Archive
+                type: string
+              description:
+                description: Description is the prompt each run gets.
+                type: string
+              executionMode:
+                default: CreateIssue
+                description: |-
+                  ExecutionMode CreateIssue (default) files an issue per run; RunOnly
+                  runs without one.
+                enum:
+                - CreateIssue
+                - RunOnly
+                type: string
+              issueTitleTemplate:
+                description: |-
+                  IssueTitleTemplate titles created issues and may use Multica's date
+                  variable. Defaults to the title.
+                type: string
+              paused:
+                description: Paused stops the triggers.
+                type: boolean
+              project:
+                description: Project is a MulticaProject or a project ID that created
+                  issues go to.
+                properties:
+                  id:
+                    minLength: 1
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of name and id must be set
+                  rule: has(self.name) != has(self.id)
+              serverRef:
+                description: MulticaServerRef names a MulticaServer in the same namespace.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: serverRef is immutable; recreate the resource
+                  rule: self == oldSelf
+              subscribers:
+                description: |-
+                  Subscribers replaces the people notified of created issues, each a
+                  MulticaMember or a user ID. Unset leaves them alone.
+                items:
+                  description: |-
+                    MulticaRef selects a remote object: a custom resource of the kind each
+                    field names, in the same namespace, or a literal ID.
+                  properties:
+                    id:
+                      minLength: 1
+                      type: string
+                    name:
+                      minLength: 1
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of name and id must be set
+                    rule: has(self.name) != has(self.id)
+                type: array
+                x-kubernetes-list-type: atomic
+              title:
+                minLength: 1
+                type: string
+              triggers:
+                description: Triggers replaces the autopilot's triggers. Unset leaves
+                  them alone.
+                items:
+                  description: AutopilotTrigger starts an autopilot on a schedule
+                    or webhook.
+                  properties:
+                    enabled:
+                      default: true
+                      type: boolean
+                    name:
+                      description: Name identifies the trigger, as its label.
+                      minLength: 1
+                      type: string
+                    schedule:
+                      description: ScheduleTrigger runs on a cron schedule.
+                      properties:
+                        cron:
+                          description: Cron is a 5-field cron expression, e.g. "0
+                            9 * * 1-5".
+                          minLength: 1
+                          type: string
+                        timezone:
+                          description: Timezone is an IANA name; defaults to UTC.
+                          type: string
+                      required:
+                      - cron
+                      type: object
+                    webhook:
+                      description: WebhookTrigger runs when its URL receives an event.
+                      properties:
+                        eventFilters:
+                          description: |-
+                            EventFilters limits the events that run the autopilot; unset runs on
+                            every event.
+                          items:
+                            description: WebhookEventFilter matches events by name,
+                              action, and payload.
+                            properties:
+                              actions:
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              conditions:
+                                items:
+                                  description: WebhookCondition tests a payload field.
+                                  properties:
+                                    ignoreCase:
+                                      type: boolean
+                                    op:
+                                      enum:
+                                      - Equals
+                                      - NotEquals
+                                      - Contains
+                                      - In
+                                      - Exists
+                                      type: string
+                                    path:
+                                      description: |-
+                                        Path is a dot-separated walk through the payload; numeric segments
+                                        index arrays and "*" matches any element.
+                                      minLength: 1
+                                      type: string
+                                    value:
+                                      x-kubernetes-preserve-unknown-fields: true
+                                    values:
+                                      items:
+                                        x-kubernetes-preserve-unknown-fields: true
+                                      type: array
+                                      x-kubernetes-list-type: atomic
+                                  required:
+                                  - op
+                                  - path
+                                  type: object
+                                maxItems: 20
+                                type: array
+                                x-kubernetes-list-type: atomic
+                              event:
+                                description: Event name, e.g. pull_request.
+                                minLength: 1
+                                type: string
+                            required:
+                            - event
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        provider:
+                          default: Generic
+                          description: WebhookProvider is the sender of a webhook
+                            trigger's events.
+                          enum:
+                          - Generic
+                          - GitHub
+                          type: string
+                        secretName:
+                          description: |-
+                            SecretName is a Secret the operator writes the webhook's url, path,
+                            and token to.
+                          minLength: 1
+                          type: string
+                        signingSecretRef:
+                          description: |-
+                            SigningSecretRef selects a secret, under key "signingSecret" by
+                            default and at least 16 characters, that deliveries must be signed
+                            with. Unset leaves it alone.
+                          properties:
+                            key:
+                              description: |-
+                                Key in the object's data. Each field that uses a KeySelector documents
+                                its default.
+                              minLength: 1
+                              type: string
+                            name:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                      required:
+                      - secretName
+                      type: object
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of schedule and webhook must be set
+                    rule: has(self.schedule) != has(self.webhook)
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              workspaceRef:
+                description: |-
+                  MulticaWorkspaceRef selects a workspace: a MulticaWorkspace in the same
+                  namespace, or a literal workspace ID.
+                properties:
+                  name:
+                    description: Name of a MulticaWorkspace in the same namespace.
+                    minLength: 1
+                    type: string
+                  workspaceID:
+                    description: WorkspaceID is a literal workspace ID.
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: workspaceRef is immutable; recreate the resource
+                  rule: self == oldSelf
+                - message: exactly one of name and workspaceID must be set
+                  rule: has(self.name) != has(self.workspaceID)
+            required:
+            - assignee
+            - serverRef
+            - title
+            - workspaceRef
+            type: object
+          status:
+            description: MulticaAutopilotStatus defines the observed state of an autopilot.
+            properties:
+              autopilotID:
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              workspaceID:
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

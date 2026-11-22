@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run tests with the race detector"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-.}"
+go test -race -count=1 ./...

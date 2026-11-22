@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Generate deepcopy code, CRDs, and RBAC"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-.}"
+go tool controller-gen object paths=./api/...
+go tool controller-gen crd output:crd:artifacts:config=chart/templates/crds paths=./api/...
+go tool controller-gen rbac:fileName=clusterrole.yaml,roleName=multica-operator \
+  paths=./internal/controller paths=./cmd/multica-operator output:dir=chart/templates
+# Scope the ClusterRole to the release.
+role=chart/templates/clusterrole.yaml
+sed 's/^  name: multica-operator$/  name: {{ include "multica-operator.fullname" . }}\
+  labels:\
+    {{- include "multica-operator.labels" . | nindent 4 }}/' "$role" >"$role.tmp"
+mv "$role.tmp" "$role"
+grep -q 'multica-operator.fullname' "$role" || { echo "gen: ClusterRole name not rewritten" >&2; exit 1; }

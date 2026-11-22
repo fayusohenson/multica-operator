@@ -1,0 +1,276 @@
+package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// DeletionPolicy selects what happens to the remote object when the custom
+// resource is deleted.
+type DeletionPolicy string
+
+const (
+	// DeletionPolicyOrphan leaves the remote object in place.
+	DeletionPolicyOrphan DeletionPolicy = "Orphan"
+	// DeletionPolicyDelete deletes the remote object.
+	DeletionPolicyDelete DeletionPolicy = "Delete"
+	// DeletionPolicyArchive archives the remote object; it can be restored.
+	DeletionPolicyArchive DeletionPolicy = "Archive"
+)
+
+// AdoptionPolicy selects what happens when a remote object with the same
+// identity exists that this resource did not create.
+// +kubebuilder:validation:Enum=Never;Adopt
+type AdoptionPolicy string
+
+const (
+	// AdoptionPolicyNever reports Conflict and leaves the object alone.
+	AdoptionPolicyNever AdoptionPolicy = "Never"
+	// AdoptionPolicyAdopt manages the object as if this resource created it,
+	// including its deletionPolicy.
+	AdoptionPolicyAdopt AdoptionPolicy = "Adopt"
+)
+
+// MemberRole is a workspace role. Owners are never set or changed.
+// +kubebuilder:validation:Enum=Member;Admin
+type MemberRole string
+
+// Workspace roles.
+const (
+	MemberRoleMember MemberRole = "Member"
+	MemberRoleAdmin  MemberRole = "Admin"
+)
+
+// MulticaServerRef names a MulticaServer in the same namespace.
+type MulticaServerRef struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// MulticaWorkspaceRef selects a workspace: a MulticaWorkspace in the same
+// namespace, or a literal workspace ID.
+// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.workspaceID)",message="exactly one of name and workspaceID must be set"
+type MulticaWorkspaceRef struct {
+	// Name of a MulticaWorkspace in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// WorkspaceID is a literal workspace ID.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	WorkspaceID string `json:"workspaceID,omitempty"`
+}
+
+// MulticaAccountRef names a MulticaServiceAccount in the same namespace.
+type MulticaAccountRef struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// MulticaRef selects a remote object: a custom resource of the kind each
+// field names, in the same namespace, or a literal ID.
+// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.id)",message="exactly one of name and id must be set"
+type MulticaRef struct {
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	ID string `json:"id,omitempty"`
+}
+
+// LocalObjectReference names an object in the same namespace.
+type LocalObjectReference struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// KeySelector selects a key of a ConfigMap or Secret in the same namespace.
+type KeySelector struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key in the object's data. Each field that uses a KeySelector documents
+	// its default.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// KeyOr returns the key, or def if it is unset.
+func (s KeySelector) KeyOr(def string) string {
+	if s.Key == "" {
+		return def
+	}
+	return s.Key
+}
+
+// ValueFrom selects a ConfigMap or Secret key in the same namespace.
+// +kubebuilder:validation:XValidation:rule="has(self.configMapKeyRef) != has(self.secretKeyRef)",message="exactly one of configMapKeyRef and secretKeyRef must be set"
+type ValueFrom struct {
+	// +optional
+	ConfigMapKeyRef *KeySelector `json:"configMapKeyRef,omitempty"`
+
+	// +optional
+	SecretKeyRef *KeySelector `json:"secretKeyRef,omitempty"`
+}
+
+// ConditionReady is the condition every kind reports.
+const ConditionReady = "Ready"
+
+// Ready condition reasons. *Unavailable reports a referenced object or key
+// that does not exist; *Unresolved one that exists but is not populated or
+// ready yet; *Conflict an ownership or identity clash. Each is retried.
+const (
+	// ReasonReady reports the remote object matches the spec.
+	ReasonReady = "Ready"
+	// ReasonPending reports rendered objects that are not available yet.
+	ReasonPending = "Pending"
+	// ReasonServerUnavailable reports a serverRef whose MulticaServer does
+	// not exist. Deletions leave the remote object in place.
+	ReasonServerUnavailable = "ServerUnavailable"
+	// ReasonServerUnresolved reports a referenced MulticaServer that is not
+	// Ready. Deletions wait for it.
+	ReasonServerUnresolved = "ServerUnresolved"
+	// ReasonAdminTokenUnavailable reports a missing admin token Secret or key.
+	ReasonAdminTokenUnavailable = "AdminTokenUnavailable"
+	// ReasonSecretUnavailable reports a missing referenced Secret or key.
+	// Deletions leave the remote object in place.
+	ReasonSecretUnavailable = "SecretUnavailable"
+	// ReasonWorkspaceUnavailable reports a workspaceRef whose
+	// MulticaWorkspace does not exist.
+	ReasonWorkspaceUnavailable = "WorkspaceUnavailable"
+	// ReasonWorkspaceUnresolved reports a MulticaWorkspace without a
+	// workspace ID yet.
+	ReasonWorkspaceUnresolved = "WorkspaceUnresolved"
+	// ReasonRuntimeIDUnavailable reports a runtimeIDFrom ConfigMap or Secret,
+	// or its key, that does not exist yet.
+	ReasonRuntimeIDUnavailable = "RuntimeIDUnavailable"
+	// ReasonAccountUnavailable reports an accountRef whose
+	// MulticaServiceAccount does not exist.
+	ReasonAccountUnavailable = "AccountUnavailable"
+	// ReasonAccountUnresolved reports a MulticaServiceAccount without a user
+	// ID or control token yet, or whose control token Secret is gone, as after
+	// a foreground cascading delete. Deletions leave the remote object in place.
+	ReasonAccountUnresolved = "AccountUnresolved"
+	// ReasonInUse reports a change that waits until nothing uses the object:
+	// deleting a MulticaServiceAccount that MulticaAgents or MulticaTokens
+	// name, an issue status or workflow that issues or projects use, or
+	// removing a property option that issues use.
+	ReasonInUse = "InUse"
+	// ReasonProvisioningUnsupported reports an account the operator cannot
+	// write to the database: the MulticaServer is external, or its schema is
+	// unrecognized.
+	ReasonProvisioningUnsupported = "ProvisioningUnsupported"
+	// ReasonTokenValueLost reports an owned token Secret deleted out of band.
+	// The value cannot be re-fetched; recreate the MulticaToken to rotate.
+	ReasonTokenValueLost = "TokenValueLost"
+	// ReasonSecretConflict reports a Secret the resource writes that exists
+	// and is not owned by it.
+	ReasonSecretConflict = "SecretConflict"
+	// ReasonConflict reports a remote object this resource did not create
+	// with its identity (adoptionPolicy Never), one the admin account cannot
+	// access, or a MulticaMember that declares the same email in the same
+	// workspace as an older one, which manages the membership.
+	ReasonConflict = "Conflict"
+	// ReasonNotConverged reports fields the server changed or ignored on
+	// update, e.g. trimmed whitespace or a permission only the owner may set.
+	ReasonNotConverged = "NotConverged"
+	// ReasonInvited reports a MulticaMember whose invitation is pending until
+	// the person signs in and accepts it. Ready is True.
+	ReasonInvited = "Invited"
+	// ReasonInvitationDeclined reports a MulticaMember whose invitation was
+	// declined or revoked. It is re-sent once it would have expired, or after
+	// a spec change.
+	ReasonInvitationDeclined = "InvitationDeclined"
+	// ReasonReferenceUnavailable reports a referenced custom resource that
+	// does not exist.
+	ReasonReferenceUnavailable = "ReferenceUnavailable"
+	// ReasonReferenceUnresolved reports a referenced custom resource without
+	// a remote ID yet.
+	ReasonReferenceUnresolved = "ReferenceUnresolved"
+	// ReasonStatusMappingRequired reports a workflow change that would leave
+	// issues on statuses it removes; set the MulticaIssueWorkflow's
+	// statusMapping to move them.
+	ReasonStatusMappingRequired = "StatusMappingRequired"
+	// ReasonPausedByServer reports an autopilot the server paused, e.g.
+	// because its agent lost its runtime. Resume it in Multica.
+	ReasonPausedByServer = "PausedByServer"
+	// ReasonRejected reports a request the server refused with an HTTP 4xx
+	// status, e.g. an invalid field, a missing permission, or a disabled
+	// feature. It is retried every minute.
+	ReasonRejected = "Rejected"
+	// ReasonRemoteError reports a failed Multica API or Kubernetes call.
+	ReasonRemoteError = "RemoteError"
+)
+
+// Data keys of operator-owned token Secrets.
+const (
+	SecretDataToken       = "token"
+	SecretDataWorkspaceID = "workspaceID"
+)
+
+// DefaultRuntimeIDKey is the runtimeIDFrom key read when key is unset.
+const DefaultRuntimeIDKey = "runtimeID"
+
+// TokenIDAnnotation records the remote PAT ID on its owned Secret.
+const TokenIDAnnotation = "multica-operator.dev/token-id"
+
+// StatusConditions returns the status conditions.
+func (o *MulticaServer) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaWorkspace) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaToken) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaAgent) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaServiceAccount) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaProject) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaMember) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaSkill) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaSquad) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaLabel) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaIssueStatus) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaProperty) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaAutopilot) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaIssueWorkflow) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// RemoteID returns the agent ID.
+func (o *MulticaAgent) RemoteID() string { return o.Status.AgentID }
+
+// RemoteID returns the user ID, set once the invitation is accepted.
+func (o *MulticaMember) RemoteID() string { return o.Status.UserID }
+
+// RemoteID returns the project ID.
+func (o *MulticaProject) RemoteID() string { return o.Status.ProjectID }
+
+// RemoteID returns the skill ID.
+func (o *MulticaSkill) RemoteID() string { return o.Status.SkillID }
+
+// RemoteID returns the squad ID.
+func (o *MulticaSquad) RemoteID() string { return o.Status.SquadID }
+
+// RemoteID returns the workflow ID.
+func (o *MulticaIssueWorkflow) RemoteID() string { return o.Status.WorkflowID }

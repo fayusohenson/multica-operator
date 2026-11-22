@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+#MISE description="Test against a real Multica in kind (KEEP=1 keeps the cluster)"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-.}"
+
+cluster=multica-operator-e2e
+ns=multica
+export KUBECONFIG="${E2E_KUBECONFIG:-/tmp/$cluster.kubeconfig}"
+timeout="${TIMEOUT:-10m}"
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+finish() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    kubectl -n multica-system logs deploy/multica-operator --tail=100 || true
+    kubectl -n "$ns" get multica,deploy,pods,pvc || true
+    kubectl -n "$ns" describe multica || true
+  fi
+  if [ "${KEEP:-}" != 1 ]; then
+    kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG" >/dev/null
+  fi
+  exit "$status"
+}
+trap finish EXIT
+
+secret() { kubectl -n "$ns" get secret "$1" -o "jsonpath={.data.$2}" | base64 -d; }
+ready() { kubectl -n "$ns" wait --for=condition=Ready --timeout="$timeout" "$@"; }
+# reason OBJECT REASON waits for a Ready reason.
+reason() {
+  kubectl -n "$ns" wait --timeout="$timeout" "$1" \
+    --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'="$2"
+}
+
+# api TOKEN METHOD PATH [BODY] calls the backend's Service from inside the
+# cluster.
+api() {
+  kubectl -n "$ns" exec client -- curl -sS -X "$2" -H "Authorization: Bearer $1" \
+    -H "X-Workspace-ID: ${ws:-}" -H 'Content-Type: application/json' \
+    ${4:+--data "$4"} -w '\n%{http_code}' "http://multica.$ns.svc:8080$3"
+}
+# ok TOKEN METHOD PATH [BODY] prints the body of a 2xx response.
+ok() {
+  local out code
+  out=$(api "$@")
+  code=${out##*$'\n'}
+  [[ $code == 2* ]] || fail "$2 $3 returned $code: ${out%$'\n'*}"
+  echo "${out%$'\n'*}"
+}
+
+step "cluster and operator"
+if kind get clusters | grep -qx "$cluster"; then
+  kind export kubeconfig --name "$cluster" --kubeconfig "$KUBECONFIG"
+else
+  kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
+fi
+docker build -q -t multica-operator:e2e .
+kind load docker-image multica-operator:e2e --name "$cluster"
+helm upgrade --install multica-operator ./chart -n multica-system --create-namespace \
+  --set image.repository=multica-operator --set image.tag=e2e --wait
+
+step "installation"
+kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$ns" get secret multica >/dev/null 2>&1 ||
+  kubectl -n "$ns" create secret generic multica \
+    --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+    --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 16)"
+kubectl apply -f test/e2e/environment.yaml
+ready multicaserver/multica
+ready multicaworkspace/e2e multicaproject/e2e multicaserviceaccount/runner multicatoken/runner
+kubectl -n "$ns" get pod client >/dev/null 2>&1 || kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: $ns
+spec:
+  containers:
+    - name: curl
+      image: curlimages/curl:8.11.1
+      command: [sleep, infinity]
+EOF
+kubectl -n "$ns" wait --for=condition=Ready pod/client --timeout="$timeout"
+
+admin=$(secret multica-admin token)
+runner=$(secret runner-token token)
+ws=$(secret runner-token workspaceID)
+
+[ "$(kubectl -n "$ns" get multicaserver multica -o jsonpath='{.status.serviceURL}')" = "http://multica.$ns.svc:8080" ] ||
+  fail "serviceURL is not the backend Service"
+[ "$(kubectl -n "$ns" get multicaserver multica -o jsonpath='{.status.publicURL}')" = https://multica.example.com ] ||
+  fail "publicURL is not spec.publicURL"
+for v in MULTICA_APP_URL FRONTEND_ORIGIN; do
+  [ "$(kubectl -n "$ns" exec deploy/multica -- printenv "$v")" = https://multica.example.com ] || fail "backend $v is not publicURL"
+done
+
+step "operator account"
+[ "$(ok "$admin" GET /api/me | jq -r .email)" = operator@multica-operator.invalid ] || fail "admin token is not the operator's account"
+[ "$(ok "$admin" GET "/api/workspaces/$ws" | jq -r .slug)" = e2e ] || fail "workspace missing"
+
+step "service account"
+ok "$runner" GET /api/me | jq -re '.email | endswith("@multica-operator.invalid")' >/dev/null || fail "runner token is not a service account"
+[ "$(ok "$runner" GET /api/workspaces | jq length)" = 1 ] || fail "service account sees more than one workspace"
+
+step "runner registration"
+runner_id=$(ok "$runner" GET /api/me | jq -r .id)
+runtime=$(ok "$runner" POST /api/daemon/register "$(jq -nc --arg ws "$ws" '{
+  workspace_id: $ws, daemon_id: "e2e-runner", device_name: "e2e",
+  runtimes: [{name: "e2e", type: "claude", status: "online", runtime_mode: "cloud"}]}')" | jq -r '.runtimes[0].id')
+
+step "agent as the runner account"
+# The runtime ID comes from a ConfigMap, as a runner's controller would write it.
+kubectl -n "$ns" create configmap runner-runtime --from-literal=runtimeID="$runtime"
+kubectl apply -f - <<EOF
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaAgent
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  accountRef:
+    name: runner
+  runtimeIDFrom:
+    configMapKeyRef: {name: runner-runtime}
+  name: End to end
+  instructions: Reply with "ok".
+  # Workflow handoffs and squad autopilots may only use it if public.
+  permissionMode: PublicTo
+EOF
+ready multicaagent/e2e
+agent=$(kubectl -n "$ns" get multicaagent e2e -o jsonpath='{.status.agentID}')
+[ "$(ok "$runner" GET "/api/agents/$agent" | jq -r .owner_id)" = "$runner_id" ] || fail "agent is not owned by the runner account"
+
+step "metrics"
+[[ $(kubectl -n "$ns" exec client -- curl -fsS "http://multica.$ns.svc:9090/metrics") == *'# HELP'* ]] || fail "metrics not served"
+
+step "workspace configuration"
+kubectl apply -f - <<EOF
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaSkill
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: e2e
+  content: Reply with "ok".
+  files:
+    - {path: notes/a.md, content: a}
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaIssueStatus
+metadata:
+  name: qa
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  key: qa
+  name: QA
+  category: Started
+  color: "#f59e0b"
+  icon: ThreeQuarters
+  deletionPolicy: Archive
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaIssueWorkflow
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: End to end
+  steps:
+    - status: qa
+      handler: {type: Agent, name: e2e}
+      instructions: Check it.
+      next: done
+    - status: in_progress
+  deletionPolicy: Delete
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaLabel
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  resourceType: Agent
+  name: e2e
+  color: "#00aaff"
+  deletionPolicy: Delete
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaProperty
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: Severity
+  type: Select
+  options:
+    - {name: Low, color: "#22c55e"}
+    - {name: High, color: "#ef4444"}
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaSquad
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: End to end
+  instructions: Delegate.
+  leader: {name: e2e}
+  members: []
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaAutopilot
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  title: End to end
+  description: Reply with "ok".
+  assignee:
+    squad: {name: e2e}
+  project: {name: e2e}
+  paused: true
+  triggers:
+    - name: nightly
+      schedule: {cron: "0 2 * * *", timezone: Europe/Berlin}
+    - name: hook
+      webhook:
+        provider: GitHub
+        secretName: e2e-hook
+        eventFilters:
+          - event: issues
+            actions: [opened]
+            conditions:
+              - {path: issue.title, op: Contains, value: bug, ignoreCase: true}
+EOF
+kubectl -n "$ns" patch multicaagent e2e --type merge -p '{"spec":{"skillRefs":[{"name":"e2e"}]}}'
+kubectl -n "$ns" patch multicaproject e2e --type merge -p '{"spec":{"workflowRef":{"name":"e2e"}}}'
+ready multicaskill/e2e multicaissuestatus/qa multicaissueworkflow/e2e multicalabel/e2e multicaproperty/e2e \
+  multicasquad/e2e multicaautopilot/e2e multicaagent/e2e multicaproject/e2e
+status() { kubectl -n "$ns" get "$1" -o "jsonpath={.status.$2}"; }
+skill=$(status multicaskill/e2e skillID)
+workflow=$(status multicaissueworkflow/e2e workflowID)
+ok "$admin" GET "/api/skills/$skill" | jq -e '.files | length == 1' >/dev/null || fail "skill files not set"
+ok "$admin" GET "/api/agents/$agent" | jq -e --arg s "$skill" '[.skills[].id] == [$s]' >/dev/null || fail "skill not attached"
+ok "$admin" GET "/api/issue-workflows/$workflow" |
+  jq -e --arg a "$agent" '.steps[] | select(.status_key == "qa") | .handler.id == $a' >/dev/null || fail "workflow handoff not set"
+[ "$(ok "$admin" GET "/api/projects/$(status multicaproject/e2e projectID)" | jq -r .workflow_id)" = "$workflow" ] ||
+  fail "project not on the workflow"
+autopilot=$(ok "$admin" GET "/api/autopilots/$(status multicaautopilot/e2e autopilotID)")
+jq -e '.autopilot.status == "paused" and .autopilot.assignee_type == "squad" and (.triggers | length == 2)' <<<"$autopilot" >/dev/null ||
+  fail "autopilot not configured: $autopilot"
+[ "$(secret e2e-hook token)" = "$(jq -r '.triggers[] | select(.label == "hook") | .webhook_token' <<<"$autopilot")" ] ||
+  fail "webhook token not written"
+
+step "member invitation"
+kubectl apply -f - <<EOF
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaMember
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: e2e
+  email: invitee@example.com
+  role: Admin
+EOF
+ready multicamember/e2e
+ok "$admin" GET "/api/workspaces/$ws/invitations" |
+  jq -e '[.[] | select(.invitee_email == "invitee@example.com" and .role == "admin")] | length == 1' >/dev/null ||
+  fail "invitation not pending"
+kubectl -n "$ns" delete multicamember/e2e --timeout="$timeout"
+[ "$(ok "$admin" GET "/api/workspaces/$ws/invitations" | jq length)" = 0 ] || fail "invitation not revoked"
+
+step "external server"
+# The same installation, connected to as an external server.
+kubectl apply -f - <<EOF
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServer
+metadata:
+  name: external
+  namespace: $ns
+spec:
+  external:
+    url: http://multica.$ns.svc:8080
+    adminTokenSecretRef:
+      name: multica-admin
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaWorkspace
+metadata:
+  name: external
+  namespace: $ns
+spec:
+  serverRef:
+    name: external
+  name: External
+  deletionPolicy: Delete
+---
+# The e2e workspace's slug, which this resource did not create.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaWorkspace
+metadata:
+  name: taken
+  namespace: $ns
+spec:
+  serverRef:
+    name: external
+  slug: e2e
+  name: Taken
+  deletionPolicy: Delete
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaServiceAccount
+metadata:
+  name: external
+  namespace: $ns
+spec:
+  serverRef:
+    name: external
+  workspaceRef:
+    name: external
+EOF
+ready multicaserver/external multicaworkspace/external
+[ "$(kubectl -n "$ns" get multicaserver external -o jsonpath='{.status.serviceURL}')" = "http://multica.$ns.svc:8080" ] ||
+  fail "external serviceURL is not its url"
+[ "$(kubectl -n "$ns" get multicaserver external -o jsonpath='{.status.publicURL}')" = "http://multica.$ns.svc:8080" ] ||
+  fail "external publicURL is not its url"
+reason multicaworkspace/taken Conflict
+reason multicaserviceaccount/external ProvisioningUnsupported
+kubectl -n "$ns" delete multicaworkspace/taken multicaserviceaccount/external --timeout="$timeout"
+[ "$(ok "$admin" GET "/api/workspaces/$ws" | jq -r .name)" = "End to end" ] || fail "a conflicting workspace was modified or deleted"
+external_ws=$(kubectl -n "$ns" get multicaworkspace external -o jsonpath='{.status.workspaceID}')
+kubectl -n "$ns" delete multicaworkspace/external --timeout="$timeout"
+[ "$(api "$admin" GET "/api/workspaces/$external_ws" | tail -n1)" = 404 ] || fail "workspace not deleted through the external server"
+kubectl -n "$ns" delete multicaserver/external --timeout="$timeout"
+
+step "deletion"
+kubectl -n "$ns" delete multicaautopilot/e2e multicasquad/e2e multicaskill/e2e multicalabel/e2e multicaproperty/e2e \
+  --timeout="$timeout"
+[ "$(api "$admin" GET "/api/skills/$skill" | tail -n1)" = 404 ] || fail "skill not deleted"
+kubectl -n "$ns" delete multicaagent/e2e multicatoken/runner multicaserviceaccount/runner --timeout="$timeout"
+[ "$(api "$runner" GET /api/me | tail -n1)" = 401 ] || fail "service account token still works after deletion"
+ok "$admin" GET "/api/agents/$agent" | jq -e '.archived_at != null' >/dev/null || fail "agent not archived"
+kubectl -n "$ns" delete multicaproject/e2e --timeout="$timeout"
+# Only now unused, the workflow and its status can go.
+kubectl -n "$ns" delete multicaissueworkflow/e2e multicaissuestatus/qa --timeout="$timeout"
+[ "$(api "$admin" GET "/api/issue-workflows/$workflow" | tail -n1)" = 404 ] || fail "workflow not deleted"
+ok "$admin" GET "/api/issue-statuses?include_archived=true" |
+  jq -e '.statuses[] | select(.key == "qa") | .archived_at != null' >/dev/null || fail "status not archived"
+kubectl -n "$ns" delete multicaworkspace/e2e multicaserver/multica --timeout="$timeout"
+kubectl -n "$ns" get pvc multica-postgres multica-uploads >/dev/null || fail "claims were deleted with the MulticaServer"
+
+step PASS

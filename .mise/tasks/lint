@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run golangci-lint and helm lint"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:-.}"
+golangci-lint run
+helm lint --quiet chart
