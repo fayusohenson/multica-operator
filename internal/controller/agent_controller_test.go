@@ -327,3 +327,113 @@ func TestAgentIDConfigMapConflict(t *testing.T) {
 	e.get("reviewer", &agt)
 	wantReady(t, &agt, v1alpha1.ReasonConfigMapConflict)
 }
+
+func TestAgentEnv(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.Env = &[]v1alpha1.AgentEnvVar{
+		{Name: "MODE", Value: "strict"},
+		{Name: "API_KEY", ValueFrom: &v1alpha1.SecretValueFrom{SecretKeyRef: v1alpha1.KeySelector{Name: "creds"}}},
+	}
+	creds := &corev1.Secret{ObjectMeta: meta("creds"), Data: map[string][]byte{"API_KEY": []byte("k1")}}
+	e := newEnv(t, obj, creds)
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonReady)
+	envPath := "/api/agents/" + agt.Status.AgentID + "/env"
+	if env := e.srv.AgentEnv(agt.Status.AgentID); env["MODE"] != "strict" || env["API_KEY"] != "k1" || len(env) != 2 {
+		t.Fatalf("env %v", env)
+	}
+	if n := e.count(http.MethodPut, envPath); n != 1 {
+		t.Fatalf("%d env writes, want 1", n)
+	}
+
+	creds.Data["API_KEY"] = []byte("k2")
+	e.update(creds)
+	e.mustReconcile(r, "reviewer")
+	if env := e.srv.AgentEnv(agt.Status.AgentID); env["API_KEY"] != "k2" {
+		t.Fatalf("Secret change not applied: %v", env)
+	}
+
+	// Values are not returned, but a changed number of variables is drift.
+	if err := e.api().SetAgentEnv(t.Context(), "ws-1", agt.Status.AgentID, map[string]string{"MODE": "strict"}); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	if env := e.srv.AgentEnv(agt.Status.AgentID); len(env) != 2 {
+		t.Fatalf("drift not corrected: %v", env)
+	}
+
+	e.get("reviewer", &agt)
+	agt.Spec.Env = &[]v1alpha1.AgentEnvVar{}
+	e.update(&agt)
+	e.mustReconcile(r, "reviewer")
+	if env := e.srv.AgentEnv(agt.Status.AgentID); len(env) != 0 {
+		t.Fatalf("env not cleared: %v", env)
+	}
+}
+
+func TestAgentEnvWaitsForSecret(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.Env = &[]v1alpha1.AgentEnvVar{
+		{Name: "API_KEY", ValueFrom: &v1alpha1.SecretValueFrom{SecretKeyRef: v1alpha1.KeySelector{Name: "creds", Key: "key"}}},
+	}
+	e := newEnv(t, obj)
+	if _, err := e.reconcile(&AgentReconciler{e.base()}, "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	wantReady(t, &agt, v1alpha1.ReasonSecretUnavailable)
+	if n := e.count(http.MethodPost, "/api/agents"); n != 0 {
+		t.Fatalf("agent created without its env (%d)", n)
+	}
+}
+
+func TestAgentMCPServers(t *testing.T) {
+	obj := agent("reviewer")
+	e := newEnv(t, obj)
+	e.srv.AddWorkspace("ws-1")
+	var ids []string
+	for _, name := range []string{"github", "linear", "sentry"} {
+		s, err := e.api().CreateMCPServer(t.Context(), "ws-1", multicaapi.MCPServerRequest{Name: name, Config: []byte(`{"command":"x"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.ID)
+	}
+	ref := &v1alpha1.MulticaMCPServer{ObjectMeta: meta("linear"), Status: v1alpha1.MulticaMCPServerStatus{MCPServerID: ids[1]}}
+	if err := e.c.Create(t.Context(), ref); err != nil {
+		t.Fatal(err)
+	}
+	obj.Spec.MCPServerIDs = &[]string{ids[0]}
+	obj.Spec.MCPServerRefs = []v1alpha1.LocalObjectReference{{Name: "linear"}}
+	e.update(obj)
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	api := e.api()
+	if err := api.SetAgentMCPServerEnabled(t.Context(), "ws-1", agt.Status.AgentID, ids[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddAgentMCPServer(t.Context(), "ws-1", agt.Status.AgentID, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "reviewer")
+	if got := e.srv.AgentMCPServers(agt.Status.AgentID); len(got) != 2 || !got[ids[0]] || !got[ids[1]] {
+		t.Fatalf("attached %v, want %s and %s enabled", got, ids[0], ids[1])
+	}
+
+	before := len(e.srv.Requests())
+	e.mustReconcile(r, "reviewer")
+	for _, req := range e.srv.Requests()[before:] {
+		if req.Method != http.MethodGet {
+			t.Fatalf("%s %s without drift", req.Method, req.Path)
+		}
+	}
+}

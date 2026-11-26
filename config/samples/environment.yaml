@@ -6,7 +6,7 @@
 #     --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 16)" \
 #     --from-literal=RESEND_API_KEY=re_...
 #
-# Email (Resend or SMTP) is needed to sign in; see Configuration in the README.
+# Email (Resend or SMTP) is needed to sign in; see docs/server.md.
 #
 # The operator creates its own account and stores its token in multica-admin.
 # Expose the multica and multica-web Services at publicURL, as in ingress.yaml.
@@ -21,7 +21,7 @@ metadata:
   name: multica
   namespace: multica
 spec:
-  image: ghcr.io/multica-ai/multica-backend:v0.11.1
+  image: ghcr.io/multica-ai/multica-backend:v0.13.0
   secretRef:
     name: multica
   publicURL: https://multica.example.com
@@ -31,7 +31,7 @@ spec:
   uploads:
     size: 5Gi
   web:
-    image: ghcr.io/multica-ai/multica-web:v0.11.1
+    image: ghcr.io/multica-ai/multica-web:v0.13.0
 ---
 apiVersion: multica-operator.dev/v1alpha1
 kind: MulticaWorkspace
@@ -45,6 +45,9 @@ spec:
   issuePrefix: OPS
   context: |
     Team conventions given to every agent in this workspace.
+  repositories:
+    - url: https://github.com/example/storefront
+      description: Customer-facing web app
 ---
 # Invites a person as a workspace admin. Ready reports Invited until they
 # sign in and accept; a declined invitation is re-sent once it would have
@@ -110,6 +113,67 @@ spec:
       prompt: Review the most relevant open pull request.
   skillRefs:
     - name: code-review
+  mcpServerRefs:
+    - name: github
+  env:
+    - name: REVIEW_STYLE
+      value: concise
+    - name: SENTRY_TOKEN
+      valueFrom:
+        secretKeyRef: {name: frontend-reviewer-env}
+---
+# The runtime the runner registered, managed as the runner account because
+# only a runtime's owner may set its visibility. Public lets agents of other
+# accounts, like the one below, use it.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaRuntime
+metadata:
+  name: operations-runner
+  namespace: multica
+spec:
+  accountRef:
+    name: operations-runner
+  runtimeIDFrom:
+    configMapKeyRef: {name: operations-runner-runtime, key: runtimeID}
+  visibility: Public
+  customName: Operations runner
+  maxConcurrentTasks: 2
+---
+# An agent of the operator's account on that runtime. It waits only until the
+# MulticaRuntime has a runtime ID and is not in Conflict or
+# RuntimeNotRegistered, and follows it when the runtime ID changes.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaAgent
+metadata:
+  name: triage
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  runtimeRef:
+    name: operations-runner
+  name: Triage
+  instructions: |
+    Label new issues and ask for missing reproduction steps.
+---
+# The config is the server's entry under mcpServers. Use configFrom for one
+# with credentials: create the github-mcp Secret with the JSON under
+# "config", e.g. {"url": "...", "headers": {"Authorization": "Bearer ..."}}.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaMCPServer
+metadata:
+  name: github
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: github
+  configFrom:
+    secretKeyRef: {name: github-mcp}
 ---
 apiVersion: multica-operator.dev/v1alpha1
 kind: MulticaSkill
@@ -164,6 +228,9 @@ spec:
   dueDate: "2027-01-31"
   workflowRef:
     name: delivery
+  repositories:
+    - url: https://github.com/example/storefront
+      ref: main
 ---
 apiVersion: multica-operator.dev/v1alpha1
 kind: MulticaIssueStatus
@@ -259,6 +326,22 @@ spec:
         eventFilters:
           - event: issues
             actions: [opened]
+---
+# Members run it on an issue to hand it to the agent with this prompt.
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaQuickAction
+metadata:
+  name: review-frontend
+  namespace: multica
+spec:
+  serverRef:
+    name: multica
+  workspaceRef:
+    name: operations
+  name: Review frontend
+  prompt: Review the frontend changes linked to this issue.
+  assignee:
+    agent: {name: frontend-reviewer}
 ---
 # An installation the operator does not run. Resources reference it by name
 # like any other MulticaServer; service accounts need a deployed one. Create

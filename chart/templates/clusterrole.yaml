@@ -68,9 +68,12 @@ rules:
   - multicaissuestatuses
   - multicaissueworkflows
   - multicalabels
+  - multicamcpservers
   - multicamembers
   - multicaprojects
   - multicaproperties
+  - multicaquickactions
+  - multicaruntimes
   - multicaservers
   - multicaserviceaccounts
   - multicaskills
@@ -90,9 +93,12 @@ rules:
   - multicaissuestatuses/finalizers
   - multicaissueworkflows/finalizers
   - multicalabels/finalizers
+  - multicamcpservers/finalizers
   - multicamembers/finalizers
   - multicaprojects/finalizers
   - multicaproperties/finalizers
+  - multicaquickactions/finalizers
+  - multicaruntimes/finalizers
   - multicaservers/finalizers
   - multicaserviceaccounts/finalizers
   - multicaskills/finalizers
@@ -109,9 +115,12 @@ rules:
   - multicaissuestatuses/status
   - multicaissueworkflows/status
   - multicalabels/status
+  - multicamcpservers/status
   - multicamembers/status
   - multicaprojects/status
   - multicaproperties/status
+  - multicaquickactions/status
+  - multicaruntimes/status
   - multicaservers/status
   - multicaserviceaccounts/status
   - multicaskills/status

@@ -81,8 +81,7 @@ spec:
                     - message: exactly one of name and id must be set
                       rule: has(self.name) != has(self.id)
                   squad:
-                    description: Squad is a MulticaSquad or a squad ID; its leader
-                      runs.
+                    description: Squad is a MulticaSquad or a squad ID.
                     properties:
                       id:
                         minLength: 1

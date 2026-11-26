@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
@@ -46,6 +48,13 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *v1alpha1.MulticaWor
 		Description: ws.Spec.Description,
 		Context:     ws.Spec.Context,
 	}
+	if repos := ws.Spec.Repositories; repos != nil {
+		out := []multicaapi.WorkspaceRepo{}
+		for _, repo := range *repos {
+			out = append(out, multicaapi.WorkspaceRepo(repo))
+		}
+		desired.Repos = &out
+	}
 
 	var got multicaapi.Workspace
 	if ws.Status.WorkspaceID != "" {
@@ -65,7 +74,43 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *v1alpha1.MulticaWor
 	}
 	ws.Status.Slug = got.Slug
 
-	return converge(desired, got, func() (multicaapi.Workspace, error) { return api.UpdateWorkspace(ctx, got.ID, desired) })
+	// Settings replace every key, so the managed keys are merged into the
+	// current ones and only they are compared.
+	req := desired
+	if len(ws.Spec.Settings) > 0 {
+		desired.Settings = map[string]json.RawMessage{}
+		for k, v := range ws.Spec.Settings {
+			desired.Settings[k] = v.Raw
+		}
+		req.Settings = maps.Clone(got.Settings)
+		if req.Settings == nil {
+			req.Settings = map[string]json.RawMessage{}
+		}
+		maps.Copy(req.Settings, desired.Settings)
+	}
+	managed := func(w multicaapi.Workspace) multicaapi.Workspace {
+		w.Settings = managedSettings(w.Settings, desired.Settings)
+		return w
+	}
+	return converge(desired, managed(got), func() (multicaapi.Workspace, error) {
+		w, err := api.UpdateWorkspace(ctx, got.ID, req)
+		return managed(w), err
+	})
+}
+
+// managedSettings returns the settings whose keys desired sets, or nil if it
+// sets none.
+func managedSettings(settings, desired map[string]json.RawMessage) map[string]json.RawMessage {
+	if desired == nil {
+		return nil
+	}
+	out := map[string]json.RawMessage{}
+	for k := range desired {
+		if v, ok := settings[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // create creates the workspace, or with adoptionPolicy Adopt returns the one

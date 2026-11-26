@@ -4,7 +4,7 @@ metadata:
   name: multica
   namespace: multica
 spec:
-  image: ghcr.io/multica-ai/multica-backend:v0.11.1
+  image: ghcr.io/multica-ai/multica-backend:v0.13.0
   secretRef:
     name: multica
   publicURL: https://multica.example.com
@@ -15,7 +15,7 @@ spec:
     size: 1Gi
   metrics: {}
   web:
-    image: ghcr.io/multica-ai/multica-web:v0.11.1
+    image: ghcr.io/multica-ai/multica-web:v0.13.0
 ---
 apiVersion: multica-operator.dev/v1alpha1
 kind: MulticaWorkspace

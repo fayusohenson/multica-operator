@@ -26,11 +26,28 @@ type ConversationStarter struct {
 	Prompt string `json:"prompt"`
 }
 
+// AgentEnvVar is an environment variable of the agent's runs.
+// +kubebuilder:validation:XValidation:rule="!(has(self.value) && has(self.valueFrom))",message="value and valueFrom are mutually exclusive"
+type AgentEnvVar struct {
+	// +kubebuilder:validation:Pattern=`^[^=]+$`
+	Name string `json:"name"`
+
+	// Value may not be "****", which Multica reads as "keep the stored
+	// value".
+	// +kubebuilder:validation:XValidation:rule="self != '****'",message="value \"****\" is reserved by Multica; read it from a Secret with valueFrom"
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// ValueFrom reads the value from a Secret key, which defaults to name.
+	// +optional
+	ValueFrom *SecretValueFrom `json:"valueFrom,omitempty"`
+}
+
 // MulticaAgentSpec defines the desired state of an agent. Unset fields are
 // left as they are remotely.
 // +kubebuilder:validation:XValidation:rule="has(self.accountRef) != has(self.serverRef)",message="exactly one of accountRef and serverRef must be set"
 // +kubebuilder:validation:XValidation:rule="has(self.accountRef) != has(self.workspaceRef)",message="workspaceRef is required with serverRef and comes from the account with accountRef"
-// +kubebuilder:validation:XValidation:rule="has(self.runtimeID) != has(self.runtimeIDFrom)",message="exactly one of runtimeID and runtimeIDFrom must be set"
+// +kubebuilder:validation:XValidation:rule="[has(self.runtimeID), has(self.runtimeIDFrom), has(self.runtimeRef)].exists_one(x, x)",message="exactly one of runtimeID, runtimeIDFrom, and runtimeRef must be set"
 // +kubebuilder:validation:XValidation:rule="has(self.accountRef) == has(oldSelf.accountRef) && (!has(self.accountRef) || self.accountRef == oldSelf.accountRef)",message="accountRef is immutable; recreate the resource"
 // +kubebuilder:validation:XValidation:rule="has(self.serverRef) == has(oldSelf.serverRef) && (!has(self.serverRef) || self.serverRef == oldSelf.serverRef)",message="serverRef is immutable; recreate the resource"
 // +kubebuilder:validation:XValidation:rule="has(self.workspaceRef) == has(oldSelf.workspaceRef) && (!has(self.workspaceRef) || self.workspaceRef == oldSelf.workspaceRef)",message="workspaceRef is immutable; recreate the resource"
@@ -59,6 +76,12 @@ type MulticaAgentSpec struct {
 	// within 10 minutes.
 	// +optional
 	RuntimeIDFrom *ConfigMapValueFrom `json:"runtimeIDFrom,omitempty"`
+
+	// RuntimeRef binds the agent to a MulticaRuntime in the same namespace
+	// and workspace once it finds a registered runtime and is not in
+	// Conflict, and follows it when its runtime ID changes.
+	// +optional
+	RuntimeRef *LocalObjectReference `json:"runtimeRef,omitempty"`
 
 	// AgentIDConfigMap is a ConfigMap in the same namespace that the
 	// operator writes the agent ID to under key "agentID", e.g. for a runtime
@@ -123,6 +146,28 @@ type MulticaAgentSpec struct {
 	// +optional
 	SkillRefs []LocalObjectReference `json:"skillRefs,omitempty"`
 
+	// MCPServerIDs and mcpServerRefs together are the workspace MCP servers
+	// attached to the agent, each enabled. Both unset leaves them alone; []
+	// detaches all.
+	// +listType=set
+	// +optional
+	MCPServerIDs *[]string `json:"mcpServerIDs,omitempty"`
+
+	// MCPServerRefs names MulticaMCPServers attached to the agent, with
+	// mcpServerIDs.
+	// +listType=atomic
+	// +optional
+	MCPServerRefs []LocalObjectReference `json:"mcpServerRefs,omitempty"`
+
+	// Env replaces the environment variables of the agent's runs; [] removes
+	// them. Unset leaves them alone. Multica does not return values, so only
+	// a changed number of variables is corrected; Secret changes apply
+	// within 10 minutes.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Env *[]AgentEnvVar `json:"env,omitempty"`
+
 	// PermissionMode controls who may run the agent: its owner only
 	// (Private) or the whole workspace (PublicTo). Workflow handoffs and
 	// autopilots run by a squad only accept a Private agent from its owner.
@@ -158,6 +203,10 @@ type MulticaAgentStatus struct {
 
 	// +optional
 	RuntimeID string `json:"runtimeID,omitempty"`
+
+	// EnvHash identifies the env last written.
+	// +optional
+	EnvHash string `json:"envHash,omitempty"`
 
 	// Adopted is true when the agent existed before this resource managed it.
 	// +optional

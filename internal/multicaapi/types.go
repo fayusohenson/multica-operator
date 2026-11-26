@@ -10,21 +10,39 @@ import (
 
 // Workspace is a workspace.
 type Workspace struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	IssuePrefix string `json:"issue_prefix"`
-	Description string `json:"description"`
-	Context     string `json:"context"`
+	ID          string                     `json:"id"`
+	Name        string                     `json:"name"`
+	Slug        string                     `json:"slug"`
+	IssuePrefix string                     `json:"issue_prefix"`
+	Description string                     `json:"description"`
+	Context     string                     `json:"context"`
+	Repos       []WorkspaceRepo            `json:"repos"`
+	Settings    map[string]json.RawMessage `json:"settings"`
 }
 
-// WorkspaceRequest creates or updates a workspace. Slug is create-only.
-type WorkspaceRequest struct {
-	Name        string `json:"name,omitempty"`
-	Slug        string `json:"slug,omitempty"`
-	IssuePrefix string `json:"issue_prefix,omitempty"`
+// WorkspaceRepo is a repository of a workspace.
+type WorkspaceRepo struct {
+	URL         string `json:"url"`
 	Description string `json:"description,omitempty"`
-	Context     string `json:"context,omitempty"`
+}
+
+// WorkspaceRequest creates or updates a workspace. Slug is create-only;
+// Repos and Settings are update-only and replace every repository or
+// setting when set.
+type WorkspaceRequest struct {
+	Name        string                     `json:"name,omitempty"`
+	Slug        string                     `json:"slug,omitempty"`
+	IssuePrefix string                     `json:"issue_prefix,omitempty"`
+	Description string                     `json:"description,omitempty"`
+	Context     string                     `json:"context,omitempty"`
+	Repos       *[]WorkspaceRepo           `json:"repos,omitempty"`
+	Settings    map[string]json.RawMessage `json:"settings,omitempty"`
+}
+
+// User is an account.
+type User struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
 }
 
 // Token is a personal access token. Token holds the value only in the create
@@ -86,6 +104,7 @@ type Agent struct {
 	CustomArgs           []string              `json:"custom_args"`
 	PermissionMode       string                `json:"permission_mode"`
 	Skills               []Skill               `json:"skills"`
+	CustomEnvKeyCount    int                   `json:"custom_env_key_count"`
 	ArchivedAt           *string               `json:"archived_at"`
 }
 
@@ -118,9 +137,11 @@ type Project struct {
 	StartDate   string `json:"start_date"`
 	DueDate     string `json:"due_date"`
 	WorkflowID  string `json:"workflow_id"`
+	Visibility  string `json:"visibility"`
 }
 
-// ProjectRequest creates or updates a project.
+// ProjectRequest creates or updates a project. Making a project private
+// keeps the caller and a member lead as its members.
 type ProjectRequest struct {
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -131,6 +152,37 @@ type ProjectRequest struct {
 	LeadID      string `json:"lead_id,omitempty"`
 	StartDate   string `json:"start_date,omitempty"`
 	DueDate     string `json:"due_date,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
+}
+
+// ProjectMember is a member of a project.
+type ProjectMember struct {
+	UserID string `json:"user_id"`
+}
+
+// ProjectResource is a resource of a project, e.g. a github_repo.
+type ProjectResource struct {
+	ID           string          `json:"id"`
+	ResourceType string          `json:"resource_type"`
+	ResourceRef  json.RawMessage `json:"resource_ref"`
+	Label        string          `json:"label"`
+	Position     int32           `json:"position"`
+}
+
+// ProjectResourceRequest creates or updates a project resource.
+// ResourceType is create-only; an empty Label clears it.
+type ProjectResourceRequest struct {
+	ResourceType string          `json:"resource_type,omitempty"`
+	ResourceRef  json.RawMessage `json:"resource_ref"`
+	Label        string          `json:"label"`
+	Position     int32           `json:"position"`
+}
+
+// GitRepoRef is the resource_ref of a github_repo resource.
+type GitRepoRef struct {
+	URL               string `json:"url"`
+	DefaultBranchHint string `json:"default_branch_hint,omitempty"`
+	Ref               string `json:"ref,omitempty"`
 }
 
 // Member is a workspace member with its user's name and email.
@@ -375,4 +427,67 @@ type IssueWorkflowRequest struct {
 	Description   string            `json:"description,omitempty"`
 	Steps         *[]WorkflowStep   `json:"steps,omitempty"`
 	StatusMapping map[string]string `json:"status_mapping,omitempty"`
+}
+
+// MCPServer is a workspace MCP server. Its config is never returned.
+// Enabled is set when listed for an agent.
+type MCPServer struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+}
+
+// MCPServerRequest creates or updates a workspace MCP server. Config is
+// the server's entry under mcpServers.
+type MCPServerRequest struct {
+	Name   string          `json:"name,omitempty"`
+	Config json.RawMessage `json:"config,omitempty"`
+}
+
+// QuickAction is a preset prompt for an agent or squad, run on an issue.
+type QuickAction struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	AssigneeType string `json:"assignee_type"`
+	AssigneeID   string `json:"assignee_id"`
+	Prompt       string `json:"prompt"`
+	Status       string `json:"status"`
+}
+
+// QuickActionRequest creates or updates a quick action. Status is
+// update-only.
+type QuickActionRequest struct {
+	Name         string `json:"name,omitempty"`
+	Description  string `json:"description,omitempty"`
+	AssigneeType string `json:"assignee_type,omitempty"`
+	AssigneeID   string `json:"assignee_id,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	Status       string `json:"status,omitempty"`
+}
+
+// Runtime is an agent runtime a daemon or cloud bridge registered. ProfileID
+// is set for an instance of a custom runtime profile.
+type Runtime struct {
+	ID                 string   `json:"id"`
+	DaemonID           string   `json:"daemon_id"`
+	Name               string   `json:"name"`
+	CustomName         string   `json:"custom_name"`
+	Provider           string   `json:"provider"`
+	ProfileID          string   `json:"profile_id"`
+	Status             string   `json:"status"`
+	OwnerID            string   `json:"owner_id"`
+	Visibility         string   `json:"visibility"`
+	SharedWith         []string `json:"shared_with"`
+	MaxConcurrentTasks *int32   `json:"max_concurrent_tasks"`
+	LastSeenAt         *string  `json:"last_seen_at"`
+}
+
+// RuntimeRequest updates a runtime. Setting Visibility also resets
+// SharedWith, unless it is set too.
+type RuntimeRequest struct {
+	Visibility         string    `json:"visibility,omitempty"`
+	SharedWith         *[]string `json:"shared_with,omitempty"`
+	CustomName         *string   `json:"custom_name,omitempty"`
+	MaxConcurrentTasks *int32    `json:"max_concurrent_tasks,omitempty"`
 }

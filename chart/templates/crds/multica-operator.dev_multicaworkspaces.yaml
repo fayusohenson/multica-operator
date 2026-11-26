@@ -95,6 +95,27 @@ spec:
               name:
                 minLength: 1
                 type: string
+              repositories:
+                description: |-
+                  Repositories replaces the workspace's repositories; [] removes them.
+                  Unset leaves them alone.
+                items:
+                  description: WorkspaceRepository is a git repository the workspace's
+                    agents work on.
+                  properties:
+                    description:
+                      type: string
+                    url:
+                      description: URL is an http(s) or SSH git URL.
+                      pattern: ^\S+$
+                      type: string
+                  required:
+                  - url
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - url
+                x-kubernetes-list-type: map
               serverRef:
                 description: MulticaServerRef names a MulticaServer in the same namespace.
                 properties:
@@ -107,6 +128,14 @@ spec:
                 x-kubernetes-validations:
                 - message: serverRef is immutable; recreate the resource
                   rule: self == oldSelf
+              settings:
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
+                description: |-
+                  Settings sets these keys of the workspace's settings, e.g.
+                  github_enabled. Other keys, including ones removed here, are left
+                  alone.
+                type: object
               slug:
                 description: |-
                   Slug is the URL slug, unique per installation and immutable. Defaults

@@ -39,6 +39,13 @@ func (c *Client) DeleteWorkspace(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, workspacePath(id), "", nil, nil)
 }
 
+// Me reads the token's account.
+func (c *Client) Me(ctx context.Context) (User, error) {
+	var out User
+	err := c.do(ctx, http.MethodGet, "/api/me", "", nil, &out)
+	return out, err
+}
+
 // CreateToken creates a personal access token for the caller's account.
 func (c *Client) CreateToken(ctx context.Context, req TokenRequest) (Token, error) {
 	var out Token
@@ -87,6 +94,38 @@ func (c *Client) SetAgentSkills(ctx context.Context, workspaceID, id string, ski
 	return c.do(ctx, http.MethodPut, agentPath(id)+"/skills", workspaceID, map[string][]string{"skill_ids": skillIDs}, nil)
 }
 
+// SetAgentEnv replaces an agent's environment variables. The server does not
+// return them elsewhere; "****" keeps a key's current value.
+func (c *Client) SetAgentEnv(ctx context.Context, workspaceID, id string, env map[string]string) error {
+	if env == nil {
+		env = map[string]string{}
+	}
+	return c.do(ctx, http.MethodPut, agentPath(id)+"/env", workspaceID, map[string]map[string]string{"custom_env": env}, nil)
+}
+
+// ListAgentMCPServers lists the workspace MCP servers attached to an agent.
+func (c *Client) ListAgentMCPServers(ctx context.Context, workspaceID, id string) ([]MCPServer, error) {
+	var out []MCPServer
+	err := c.do(ctx, http.MethodGet, agentPath(id)+"/mcp-servers", workspaceID, nil, &out)
+	return out, err
+}
+
+// AddAgentMCPServer attaches a workspace MCP server to an agent, enabled.
+// An attached one is left as it is.
+func (c *Client) AddAgentMCPServer(ctx context.Context, workspaceID, id, serverID string) error {
+	return c.do(ctx, http.MethodPost, agentPath(id)+"/mcp-servers", workspaceID, map[string]string{"server_id": serverID}, nil)
+}
+
+// SetAgentMCPServerEnabled enables or disables an attached MCP server.
+func (c *Client) SetAgentMCPServerEnabled(ctx context.Context, workspaceID, id, serverID string, enabled bool) error {
+	return c.do(ctx, http.MethodPut, agentPath(id)+"/mcp-servers/"+url.PathEscape(serverID)+"/enabled", workspaceID, map[string]bool{"enabled": enabled}, nil)
+}
+
+// RemoveAgentMCPServer detaches an MCP server from an agent.
+func (c *Client) RemoveAgentMCPServer(ctx context.Context, workspaceID, id, serverID string) error {
+	return c.do(ctx, http.MethodDelete, agentPath(id)+"/mcp-servers/"+url.PathEscape(serverID), workspaceID, nil, nil)
+}
+
 // ArchiveAgent archives an agent. An archived agent returns HTTP 409.
 func (c *Client) ArchiveAgent(ctx context.Context, workspaceID, id string) error {
 	return c.do(ctx, http.MethodPost, agentPath(id)+"/archive", workspaceID, nil, nil)
@@ -121,6 +160,61 @@ func (c *Client) UpdateProject(ctx context.Context, workspaceID, id string, req 
 // DeleteProject deletes a project; its issues remain in the workspace.
 func (c *Client) DeleteProject(ctx context.Context, workspaceID, id string) error {
 	return c.do(ctx, http.MethodDelete, projectPath(id), workspaceID, nil, nil)
+}
+
+// JoinProject adds the caller to a private project. Only a workspace owner
+// may.
+func (c *Client) JoinProject(ctx context.Context, workspaceID, id string) error {
+	return c.do(ctx, http.MethodPost, projectPath(id)+"/join", workspaceID, nil, nil)
+}
+
+// ListProjectMembers lists a project's members.
+func (c *Client) ListProjectMembers(ctx context.Context, workspaceID, id string) ([]ProjectMember, error) {
+	var out struct {
+		Members []ProjectMember `json:"members"`
+	}
+	err := c.do(ctx, http.MethodGet, projectPath(id)+"/members", workspaceID, nil, &out)
+	return out.Members, err
+}
+
+// AddProjectMembers adds workspace members to a project by user ID.
+func (c *Client) AddProjectMembers(ctx context.Context, workspaceID, id string, userIDs []string) error {
+	return c.do(ctx, http.MethodPost, projectPath(id)+"/members", workspaceID, map[string][]string{"user_ids": userIDs}, nil)
+}
+
+// RemoveProjectMember removes a member from a project. Removing its member
+// lead returns HTTP 409.
+func (c *Client) RemoveProjectMember(ctx context.Context, workspaceID, id, userID string) error {
+	return c.do(ctx, http.MethodDelete, projectPath(id)+"/members/"+url.PathEscape(userID), workspaceID, nil, nil)
+}
+
+// ListProjectResources lists a project's resources.
+func (c *Client) ListProjectResources(ctx context.Context, workspaceID, id string) ([]ProjectResource, error) {
+	var out struct {
+		Resources []ProjectResource `json:"resources"`
+	}
+	err := c.do(ctx, http.MethodGet, projectPath(id)+"/resources", workspaceID, nil, &out)
+	return out.Resources, err
+}
+
+// CreateProjectResource adds a resource to a project. One already attached
+// returns HTTP 409.
+func (c *Client) CreateProjectResource(ctx context.Context, workspaceID, id string, req ProjectResourceRequest) (ProjectResource, error) {
+	var out ProjectResource
+	err := c.do(ctx, http.MethodPost, projectPath(id)+"/resources", workspaceID, req, &out)
+	return out, err
+}
+
+// UpdateProjectResource updates a project resource.
+func (c *Client) UpdateProjectResource(ctx context.Context, workspaceID, id, resourceID string, req ProjectResourceRequest) (ProjectResource, error) {
+	var out ProjectResource
+	err := c.do(ctx, http.MethodPut, projectPath(id)+"/resources/"+url.PathEscape(resourceID), workspaceID, req, &out)
+	return out, err
+}
+
+// DeleteProjectResource removes a resource from a project.
+func (c *Client) DeleteProjectResource(ctx context.Context, workspaceID, id, resourceID string) error {
+	return c.do(ctx, http.MethodDelete, projectPath(id)+"/resources/"+url.PathEscape(resourceID), workspaceID, nil, nil)
 }
 
 // ListMembers lists a workspace's members. Guests are omitted.
@@ -441,6 +535,84 @@ func (c *Client) SetProjectWorkflow(ctx context.Context, workspaceID, projectID,
 	return c.do(ctx, http.MethodPost, projectPath(projectID)+"/workflow", workspaceID, body, nil)
 }
 
+// ListMCPServers lists a workspace's MCP servers.
+func (c *Client) ListMCPServers(ctx context.Context, workspaceID string) ([]MCPServer, error) {
+	var out []MCPServer
+	err := c.do(ctx, http.MethodGet, workspacePath(workspaceID)+"/mcp-servers", "", nil, &out)
+	return out, err
+}
+
+// CreateMCPServer creates a workspace MCP server, attached to no agent. A
+// taken name returns HTTP 409.
+func (c *Client) CreateMCPServer(ctx context.Context, workspaceID string, req MCPServerRequest) (MCPServer, error) {
+	var out MCPServer
+	err := c.do(ctx, http.MethodPost, workspacePath(workspaceID)+"/mcp-servers", "", req, &out)
+	return out, err
+}
+
+// UpdateMCPServer updates the fields set in req.
+func (c *Client) UpdateMCPServer(ctx context.Context, workspaceID, id string, req MCPServerRequest) (MCPServer, error) {
+	var out MCPServer
+	err := c.do(ctx, http.MethodPut, mcpServerPath(workspaceID, id), "", req, &out)
+	return out, err
+}
+
+// DeleteMCPServer deletes a workspace MCP server, detaching it from its
+// agents.
+func (c *Client) DeleteMCPServer(ctx context.Context, workspaceID, id string) error {
+	return c.do(ctx, http.MethodDelete, mcpServerPath(workspaceID, id), "", nil, nil)
+}
+
+// ListQuickActions lists a workspace's quick actions, archived included.
+func (c *Client) ListQuickActions(ctx context.Context, workspaceID string) ([]QuickAction, error) {
+	var out struct {
+		QuickActions []QuickAction `json:"quick_actions"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/quick-actions?include_archived=true", workspaceID, nil, &out)
+	return out.QuickActions, err
+}
+
+// CreateQuickAction creates an active quick action.
+func (c *Client) CreateQuickAction(ctx context.Context, workspaceID string, req QuickActionRequest) (QuickAction, error) {
+	var out QuickAction
+	err := c.do(ctx, http.MethodPost, "/api/quick-actions", workspaceID, req, &out)
+	return out, err
+}
+
+// UpdateQuickAction updates the fields set in req.
+func (c *Client) UpdateQuickAction(ctx context.Context, workspaceID, id string, req QuickActionRequest) (QuickAction, error) {
+	var out QuickAction
+	err := c.do(ctx, http.MethodPatch, quickActionPath(id), workspaceID, req, &out)
+	return out, err
+}
+
+// DeleteQuickAction deletes a quick action.
+func (c *Client) DeleteQuickAction(ctx context.Context, workspaceID, id string) error {
+	return c.do(ctx, http.MethodDelete, quickActionPath(id), workspaceID, nil, nil)
+}
+
+// ListRuntimes lists a workspace's runtimes.
+func (c *Client) ListRuntimes(ctx context.Context, workspaceID string) ([]Runtime, error) {
+	var out []Runtime
+	err := c.do(ctx, http.MethodGet, "/api/runtimes", workspaceID, nil, &out)
+	return out, err
+}
+
+// UpdateRuntime updates the fields set in req. Only the runtime's owner may
+// change its access. Restricting access that others' agents or runs use
+// returns HTTP 409 with code runtime_has_nonowner_dependents.
+func (c *Client) UpdateRuntime(ctx context.Context, workspaceID, id string, req RuntimeRequest) (Runtime, error) {
+	var out Runtime
+	err := c.do(ctx, http.MethodPatch, runtimePath(id), workspaceID, req, &out)
+	return out, err
+}
+
+// DeleteRuntime deletes a runtime. One with agents bound returns HTTP 409
+// with code runtime_has_active_agents.
+func (c *Client) DeleteRuntime(ctx context.Context, workspaceID, id string) error {
+	return c.do(ctx, http.MethodDelete, runtimePath(id), workspaceID, nil, nil)
+}
+
 func workspacePath(id string) string { return "/api/workspaces/" + url.PathEscape(id) }
 func agentPath(id string) string     { return "/api/agents/" + url.PathEscape(id) }
 func projectPath(id string) string   { return "/api/projects/" + url.PathEscape(id) }
@@ -449,8 +621,10 @@ func squadPath(id string) string     { return "/api/squads/" + url.PathEscape(id
 func labelPath(id string) string     { return "/api/labels/" + url.PathEscape(id) }
 func propertyPath(id string) string  { return "/api/properties/" + url.PathEscape(id) }
 func autopilotPath(id string) string { return "/api/autopilots/" + url.PathEscape(id) }
+func runtimePath(id string) string   { return "/api/runtimes/" + url.PathEscape(id) }
 
 func issueStatusPath(id string) string   { return "/api/issue-statuses/" + url.PathEscape(id) }
+func quickActionPath(id string) string   { return "/api/quick-actions/" + url.PathEscape(id) }
 func issueWorkflowPath(id string) string { return "/api/issue-workflows/" + url.PathEscape(id) }
 
 func triggerPath(id, triggerID string) string {
@@ -459,4 +633,8 @@ func triggerPath(id, triggerID string) string {
 
 func memberPath(workspaceID, id string) string {
 	return workspacePath(workspaceID) + "/members/" + url.PathEscape(id)
+}
+
+func mcpServerPath(workspaceID, id string) string {
+	return workspacePath(workspaceID) + "/mcp-servers/" + url.PathEscape(id)
 }

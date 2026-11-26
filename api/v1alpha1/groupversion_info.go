@@ -36,6 +36,9 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&MulticaProperty{}, &MulticaPropertyList{},
 		&MulticaAutopilot{}, &MulticaAutopilotList{},
 		&MulticaIssueWorkflow{}, &MulticaIssueWorkflowList{},
+		&MulticaMCPServer{}, &MulticaMCPServerList{},
+		&MulticaQuickAction{}, &MulticaQuickActionList{},
+		&MulticaRuntime{}, &MulticaRuntimeList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

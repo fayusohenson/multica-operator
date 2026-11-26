@@ -40,6 +40,34 @@ const (
 	ProjectLeadTypeAgent  ProjectLeadType = "Agent"
 )
 
+// ProjectVisibility is who sees a project.
+// +kubebuilder:validation:Enum=Workspace;Private
+type ProjectVisibility string
+
+// Project visibilities.
+const (
+	ProjectVisibilityWorkspace ProjectVisibility = "Workspace"
+	// ProjectVisibilityPrivate shows the project to its members only, even
+	// workspace owners and admins.
+	ProjectVisibilityPrivate ProjectVisibility = "Private"
+)
+
+// ProjectRepository is a git repository the project's agents work on.
+type ProjectRepository struct {
+	// URL is an http(s) or SSH git URL.
+	// +kubebuilder:validation:Pattern=`^\S+$`
+	URL string `json:"url"`
+
+	// Ref is the branch, tag, or commit to check out; unset uses the default
+	// branch.
+	// +kubebuilder:validation:Pattern=`^\S+$`
+	// +optional
+	Ref string `json:"ref,omitempty"`
+
+	// +optional
+	Label string `json:"label,omitempty"`
+}
+
 // ProjectLead is a project's lead: a member (by user ID) or an agent.
 type ProjectLead struct {
 	Type ProjectLeadType `json:"type"`
@@ -50,6 +78,7 @@ type ProjectLead struct {
 
 // MulticaProjectSpec defines the desired state of a project. Unset fields
 // are left as they are remotely.
+// +kubebuilder:validation:XValidation:rule="!has(self.members) || has(self.visibility) && self.visibility == 'Private'",message="members requires visibility: Private"
 type MulticaProjectSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="serverRef is immutable; recreate the resource"
 	ServerRef MulticaServerRef `json:"serverRef"`
@@ -92,6 +121,25 @@ type MulticaProjectSpec struct {
 	// workflow alone.
 	// +optional
 	WorkflowRef *MulticaRef `json:"workflowRef,omitempty"`
+
+	// Visibility Private shows the project to its members only. The
+	// operator's account stays a member, so it keeps access.
+	// +optional
+	Visibility ProjectVisibility `json:"visibility,omitempty"`
+
+	// Members are the members of a Private project, as MulticaMembers or
+	// user IDs, besides the operator's account and a member lead. Unset
+	// leaves them alone.
+	// +listType=atomic
+	// +optional
+	Members *[]MulticaRef `json:"members,omitempty"`
+
+	// Repositories replaces the project's repository resources; [] removes
+	// them. Unset leaves them alone. Order is display order.
+	// +listType=map
+	// +listMapKey=url
+	// +optional
+	Repositories *[]ProjectRepository `json:"repositories,omitempty"`
 
 	// DeletionPolicy applies when this resource is deleted. Orphan (default)
 	// keeps the team's planning when a manifest is removed; Delete removes

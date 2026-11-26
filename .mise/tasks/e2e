@@ -250,11 +250,58 @@ spec:
             actions: [opened]
             conditions:
               - {path: issue.title, op: Contains, value: bug, ignoreCase: true}
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaMCPServer
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: e2e
+  configFrom:
+    secretKeyRef: {name: e2e-mcp}
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaQuickAction
+metadata:
+  name: e2e
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  name: End to end
+  prompt: Reply with "ok".
+  assignee:
+    agent: {name: e2e}
+  deletionPolicy: Delete
+---
+apiVersion: multica-operator.dev/v1alpha1
+kind: MulticaProject
+metadata:
+  name: private
+  namespace: $ns
+spec:
+  serverRef: {name: multica}
+  workspaceRef: {name: e2e}
+  title: Private
+  visibility: Private
+  members: [{id: "$runner_id"}]
+  repositories:
+    - {url: https://github.com/multica-ai/multica, ref: main, label: Multica}
+  deletionPolicy: Delete
 EOF
-kubectl -n "$ns" patch multicaagent e2e --type merge -p '{"spec":{"skillRefs":[{"name":"e2e"}]}}'
+kubectl -n "$ns" create secret generic e2e-mcp --from-literal=config='{"command":"echo","env":{"TOKEN":"t"}}'
+kubectl -n "$ns" create secret generic e2e-env --from-literal=TOKEN=t1
+kubectl -n "$ns" patch multicaagent e2e --type merge -p '{"spec":{"skillRefs":[{"name":"e2e"}],"mcpServerRefs":[{"name":"e2e"}],
+  "env":[{"name":"MODE","value":"e2e"},{"name":"TOKEN","valueFrom":{"secretKeyRef":{"name":"e2e-env"}}}]}}'
 kubectl -n "$ns" patch multicaproject e2e --type merge -p '{"spec":{"workflowRef":{"name":"e2e"}}}'
+kubectl -n "$ns" patch multicaworkspace e2e --type merge -p '{"spec":{"repositories":[{"url":"https://github.com/multica-ai/multica","description":"Multica"}],
+  "settings":{"github_enabled":false}}}'
 ready multicaskill/e2e multicaissuestatus/qa multicaissueworkflow/e2e multicalabel/e2e multicaproperty/e2e \
-  multicasquad/e2e multicaautopilot/e2e multicaagent/e2e multicaproject/e2e
+  multicasquad/e2e multicaautopilot/e2e multicaagent/e2e multicaproject/e2e multicamcpserver/e2e multicaquickaction/e2e \
+  multicaproject/private multicaworkspace/e2e
 status() { kubectl -n "$ns" get "$1" -o "jsonpath={.status.$2}"; }
 skill=$(status multicaskill/e2e skillID)
 workflow=$(status multicaissueworkflow/e2e workflowID)
@@ -269,6 +316,23 @@ jq -e '.autopilot.status == "paused" and .autopilot.assignee_type == "squad" and
   fail "autopilot not configured: $autopilot"
 [ "$(secret e2e-hook token)" = "$(jq -r '.triggers[] | select(.label == "hook") | .webhook_token' <<<"$autopilot")" ] ||
   fail "webhook token not written"
+mcp=$(status multicamcpserver/e2e mcpServerID)
+ok "$admin" GET "/api/agents/$agent/mcp-servers" | jq -e --arg m "$mcp" '[.[] | select(.enabled) | .id] == [$m]' >/dev/null ||
+  fail "MCP server not attached"
+ok "$runner" GET "/api/agents/$agent/env" | jq -e '.custom_env == {MODE: "e2e", TOKEN: "t1"}' >/dev/null || fail "agent env not set"
+ok "$admin" GET /api/quick-actions |
+  jq -e --arg a "$agent" '[.quick_actions[] | select(.name == "End to end" and .assignee_id == $a)] | length == 1' >/dev/null ||
+  fail "quick action not created"
+ok "$admin" GET "/api/workspaces/$ws" |
+  jq -e '(.repos | map(.url)) == ["https://github.com/multica-ai/multica"] and .settings.github_enabled == false' >/dev/null ||
+  fail "workspace repos or settings not set"
+private=$(status multicaproject/private projectID)
+ok "$admin" GET "/api/projects/$private" | jq -e '.visibility == "private"' >/dev/null || fail "project not private"
+ok "$admin" GET "/api/projects/$private/members" | jq -e --arg r "$runner_id" '[.members[].user_id] | index($r) != null' >/dev/null ||
+  fail "project member not added"
+ok "$admin" GET "/api/projects/$private/resources" |
+  jq -e '[.resources[] | .resource_ref] == [{url: "https://github.com/multica-ai/multica", ref: "main"}]' >/dev/null ||
+  fail "project repository not added"
 
 step "member invitation"
 kubectl apply -f - <<EOF
@@ -357,7 +421,8 @@ kubectl -n "$ns" delete multicaserver/external --timeout="$timeout"
 
 step "deletion"
 kubectl -n "$ns" delete multicaautopilot/e2e multicasquad/e2e multicaskill/e2e multicalabel/e2e multicaproperty/e2e \
-  --timeout="$timeout"
+  multicaquickaction/e2e multicamcpserver/e2e multicaproject/private --timeout="$timeout"
+ok "$admin" GET "/api/workspaces/$ws/mcp-servers" | jq -e 'length == 0' >/dev/null || fail "MCP server not deleted"
 [ "$(api "$admin" GET "/api/skills/$skill" | tail -n1)" = 404 ] || fail "skill not deleted"
 kubectl -n "$ns" delete multicaagent/e2e multicatoken/runner multicaserviceaccount/runner --timeout="$timeout"
 [ "$(api "$runner" GET /api/me | tail -n1)" = 401 ] || fail "service account token still works after deletion"

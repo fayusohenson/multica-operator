@@ -49,6 +49,9 @@ func (r *SquadReconciler) apply(ctx context.Context, sq *v1alpha1.MulticaSquad) 
 	}
 	desired := multicaapi.SquadRequest{Name: sq.Spec.Name, Description: sq.Spec.Description, Instructions: sq.Spec.Instructions, LeaderID: leader}
 
+	if sq.Status.SquadID, err = r.liveID(ctx, sq); err != nil {
+		return err
+	}
 	var got multicaapi.Squad
 	if sq.Status.SquadID != "" {
 		got, err = api.GetSquad(ctx, wsID, sq.Status.SquadID)

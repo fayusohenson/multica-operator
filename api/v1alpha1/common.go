@@ -119,6 +119,23 @@ func (s KeySelector) KeyOr(def string) string {
 	return s.Key
 }
 
+// SecretValueFrom selects a Secret key in the same namespace.
+type SecretValueFrom struct {
+	SecretKeyRef KeySelector `json:"secretKeyRef"`
+}
+
+// Assignee is an agent, or a squad whose leader runs.
+// +kubebuilder:validation:XValidation:rule="has(self.agent) != has(self.squad)",message="exactly one of agent and squad must be set"
+type Assignee struct {
+	// Agent is a MulticaAgent or an agent ID.
+	// +optional
+	Agent *MulticaRef `json:"agent,omitempty"`
+
+	// Squad is a MulticaSquad or a squad ID.
+	// +optional
+	Squad *MulticaRef `json:"squad,omitempty"`
+}
+
 // ConfigMapValueFrom selects a ConfigMap key in the same namespace. It is not
 // a Secret, because the value is published in status.
 type ConfigMapValueFrom struct {
@@ -144,7 +161,8 @@ const (
 	ReasonServerUnresolved = "ServerUnresolved"
 	// ReasonAdminTokenUnavailable reports a missing admin token Secret or key.
 	ReasonAdminTokenUnavailable = "AdminTokenUnavailable"
-	// ReasonSecretUnavailable reports a missing referenced Secret or key.
+	// ReasonSecretUnavailable reports a missing referenced Secret or key, or
+	// a value of the wrong form.
 	// Deletions leave the remote object in place.
 	ReasonSecretUnavailable = "SecretUnavailable"
 	// ReasonWorkspaceUnavailable reports a workspaceRef whose
@@ -156,6 +174,9 @@ const (
 	// ReasonRuntimeIDUnavailable reports a runtimeIDFrom ConfigMap or Secret,
 	// or its key, that does not exist yet.
 	ReasonRuntimeIDUnavailable = "RuntimeIDUnavailable"
+	// ReasonRuntimeNotRegistered reports a MulticaRuntime whose runtime no
+	// daemon has registered in the workspace yet.
+	ReasonRuntimeNotRegistered = "RuntimeNotRegistered"
 	// ReasonAccountUnavailable reports an accountRef whose
 	// MulticaServiceAccount does not exist.
 	ReasonAccountUnavailable = "AccountUnavailable"
@@ -165,8 +186,10 @@ const (
 	ReasonAccountUnresolved = "AccountUnresolved"
 	// ReasonInUse reports a change that waits until nothing uses the object:
 	// deleting a MulticaServiceAccount that MulticaAgents or MulticaTokens
-	// name, an issue status or workflow that issues or projects use, or
-	// removing a property option that issues use.
+	// name, an issue status or workflow that issues or projects use,
+	// removing a property option that issues use, deleting a runtime that
+	// agents are bound to or that still has tasks in flight, or changing
+	// access to one that others' agents or runs use or whose work is changing.
 	ReasonInUse = "InUse"
 	// ReasonProvisioningUnsupported reports an account the operator cannot
 	// write to the database: the MulticaServer is external, or its schema is
@@ -183,8 +206,10 @@ const (
 	ReasonConfigMapConflict = "ConfigMapConflict"
 	// ReasonConflict reports a remote object this resource did not create
 	// with its identity (adoptionPolicy Never), one the admin account cannot
-	// access, or a MulticaMember that declares the same email in the same
-	// workspace as an older one, which manages the membership.
+	// access, such as a private project it was removed from, a
+	// MulticaMember that declares the same email in the same workspace as an
+	// older one, which manages the membership, or a MulticaRuntime that
+	// selects the same runtime as an older one.
 	ReasonConflict = "Conflict"
 	// ReasonNotConverged reports fields the server changed or ignored on
 	// update, e.g. trimmed whitespace or a permission only the owner may set.
@@ -216,6 +241,9 @@ const (
 	// status, e.g. an invalid field, a missing permission, or a disabled
 	// feature. It is retried every minute.
 	ReasonRejected = "Rejected"
+	// ReasonInvalidSpec reports a spec the remote object's state makes
+	// invalid, e.g. sharedWith on a runtime that is Public remotely.
+	ReasonInvalidSpec = "InvalidSpec"
 	// ReasonRemoteError reports a failed Multica API or Kubernetes call.
 	ReasonRemoteError = "RemoteError"
 )
@@ -277,6 +305,15 @@ func (o *MulticaAutopilot) StatusConditions() *[]metav1.Condition { return &o.St
 // StatusConditions returns the status conditions.
 func (o *MulticaIssueWorkflow) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
 
+// StatusConditions returns the status conditions.
+func (o *MulticaMCPServer) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaQuickAction) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
+// StatusConditions returns the status conditions.
+func (o *MulticaRuntime) StatusConditions() *[]metav1.Condition { return &o.Status.Conditions }
+
 // RemoteID returns the agent ID.
 func (o *MulticaAgent) RemoteID() string { return o.Status.AgentID }
 
@@ -292,5 +329,17 @@ func (o *MulticaSkill) RemoteID() string { return o.Status.SkillID }
 // RemoteID returns the squad ID.
 func (o *MulticaSquad) RemoteID() string { return o.Status.SquadID }
 
+// RemoteID returns the autopilot ID.
+func (o *MulticaAutopilot) RemoteID() string { return o.Status.AutopilotID }
+
+// RemoteID returns the quick action ID.
+func (o *MulticaQuickAction) RemoteID() string { return o.Status.QuickActionID }
+
 // RemoteID returns the workflow ID.
 func (o *MulticaIssueWorkflow) RemoteID() string { return o.Status.WorkflowID }
+
+// RemoteID returns the MCP server ID.
+func (o *MulticaMCPServer) RemoteID() string { return o.Status.MCPServerID }
+
+// RemoteID returns the runtime ID.
+func (o *MulticaRuntime) RemoteID() string { return o.Status.RuntimeID }

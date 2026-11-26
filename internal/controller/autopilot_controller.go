@@ -62,6 +62,9 @@ func (r *AutopilotReconciler) apply(ctx context.Context, ap *v1alpha1.MulticaAut
 		return err
 	}
 
+	if ap.Status.AutopilotID, err = r.liveID(ctx, ap); err != nil {
+		return err
+	}
 	var got multicaapi.Autopilot
 	var triggers []multicaapi.AutopilotTrigger
 	if ap.Status.AutopilotID != "" {
@@ -117,14 +120,7 @@ func (r *AutopilotReconciler) desired(ctx context.Context, ap *v1alpha1.MulticaA
 		IssueTitleTemplate: ap.Spec.IssueTitleTemplate,
 	}
 	var err error
-	if a := ap.Spec.Assignee.Agent; a != nil {
-		req.AssigneeType = "agent"
-		req.AssigneeID, err = r.refID(ctx, ap.Namespace, *a, &v1alpha1.MulticaAgent{})
-	} else {
-		req.AssigneeType = "squad"
-		req.AssigneeID, err = r.refID(ctx, ap.Namespace, *ap.Spec.Assignee.Squad, &v1alpha1.MulticaSquad{})
-	}
-	if err != nil {
+	if req.AssigneeType, req.AssigneeID, err = r.assignee(ctx, ap.Namespace, ap.Spec.Assignee); err != nil {
 		return req, err
 	}
 	if p := ap.Spec.Project; p != nil {

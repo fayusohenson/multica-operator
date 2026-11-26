@@ -321,7 +321,7 @@ spec:
                 - url
                 type: object
               image:
-                description: Image is the backend image, e.g. ghcr.io/multica-ai/multica-backend:v0.11.1.
+                description: Image is the backend image, e.g. ghcr.io/multica-ai/multica-backend:v0.13.0.
                 minLength: 1
                 type: string
               metrics:
@@ -705,7 +705,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   image:
-                    description: Image is the frontend image, e.g. ghcr.io/multica-ai/multica-web:v0.11.1.
+                    description: Image is the frontend image, e.g. ghcr.io/multica-ai/multica-web:v0.13.0.
                     minLength: 1
                     type: string
                   replicas:

@@ -1,12 +1,14 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi/fake"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
 
 func workspace(name string) *v1alpha1.MulticaWorkspace {
@@ -271,4 +273,45 @@ func TestWorkspaceViaDeployedServer(t *testing.T) {
 	var ws v1alpha1.MulticaWorkspace
 	e.get("ops", &ws)
 	wantReady(t, &ws, v1alpha1.ReasonReady)
+}
+
+func TestWorkspaceReposAndSettings(t *testing.T) {
+	obj := workspace("ops")
+	obj.Spec.Repositories = &[]v1alpha1.WorkspaceRepository{{URL: "https://github.com/acme/api", Description: "API"}}
+	obj.Spec.Settings = map[string]apiextensionsv1.JSON{"github_enabled": {Raw: []byte("true")}, "pr_merge_status": {Raw: []byte(`"done"`)}}
+	e := newEnv(t, obj)
+	r := &WorkspaceReconciler{e.base()}
+	e.mustReconcile(r, "ops")
+
+	var ws v1alpha1.MulticaWorkspace
+	e.get("ops", &ws)
+	id := ws.Status.WorkspaceID
+	if _, err := e.api().UpdateWorkspace(t.Context(), id, multicaapi.WorkspaceRequest{
+		Settings: map[string]json.RawMessage{"github_enabled": json.RawMessage("false"), "theme": json.RawMessage(`"dark"`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.mustReconcile(r, "ops")
+	e.mustReconcile(r, "ops")
+
+	e.get("ops", &ws)
+	wantReady(t, &ws, v1alpha1.ReasonReady)
+	remote, _ := e.srv.Workspace(id)
+	if len(remote.Repos) != 1 || remote.Repos[0].Description != "API" {
+		t.Fatalf("repos %+v", remote.Repos)
+	}
+	// Keys set by others or by the server are kept, and are not drift.
+	if s := remote.Settings; string(s["github_enabled"]) != "true" || string(s["theme"]) != `"dark"` || string(s["pr_auto_complete_enabled"]) != "false" {
+		t.Fatalf("settings %s", s)
+	}
+	if n := e.count(http.MethodPatch, "/api/workspaces"); n != 3 {
+		t.Fatalf("%d updates, want 3", n)
+	}
+
+	ws.Spec.Repositories = &[]v1alpha1.WorkspaceRepository{}
+	e.update(&ws)
+	e.mustReconcile(r, "ops")
+	if remote, _ := e.srv.Workspace(id); len(remote.Repos) != 0 {
+		t.Fatalf("repos not removed: %+v", remote.Repos)
+	}
 }

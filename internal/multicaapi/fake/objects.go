@@ -1,17 +1,22 @@
 package fake
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 )
 
-// Skills, squads, labels, issue statuses, properties, autopilots, and
-// workflows follow the server's handlers of the same names, for an admin
-// caller.
+// Skills, squads, labels, issue statuses, properties, autopilots,
+// workflows, MCP servers, and quick actions follow the server's handlers of
+// the same names, for an admin caller.
 
 type held[T any] struct {
 	v  T
@@ -22,6 +27,11 @@ type autopilot struct {
 	multicaapi.Autopilot
 	triggers []multicaapi.AutopilotTrigger
 	secrets  map[string]string
+}
+
+type mcpServer struct {
+	multicaapi.MCPServer
+	config json.RawMessage
 }
 
 type squad struct {
@@ -71,6 +81,14 @@ func (s *Server) objectRoutes() map[string]func(*http.Request, []byte) (int, any
 		"PATCH /api/issue-workflows/{id}":                        s.updateWorkflow,
 		"DELETE /api/issue-workflows/{id}":                       s.deleteWorkflow,
 		"POST /api/projects/{id}/workflow":                       s.setProjectWorkflow,
+		"GET /api/workspaces/{id}/mcp-servers":                   s.workspaceRoute(s.listMCPServers),
+		"POST /api/workspaces/{id}/mcp-servers":                  s.workspaceRoute(s.createMCPServer),
+		"PUT /api/workspaces/{id}/mcp-servers/{sid}":             s.workspaceRoute(s.updateMCPServer),
+		"DELETE /api/workspaces/{id}/mcp-servers/{sid}":          s.workspaceRoute(s.deleteMCPServer),
+		"GET /api/quick-actions":                                 s.listQuickActions,
+		"POST /api/quick-actions":                                s.createQuickAction,
+		"PATCH /api/quick-actions/{id}":                          s.updateQuickAction,
+		"DELETE /api/quick-actions/{id}":                         s.deleteQuickAction,
 	}
 }
 
@@ -237,6 +255,19 @@ func (s *Server) archiveSquad(r *http.Request, _ []byte) (int, any) {
 	}
 	now := "2026-01-01T00:00:00Z"
 	o.v.ArchivedAt = &now
+	// Workflow steps handing off to the squad move to its leader.
+	from := multicaapi.WorkflowHandler{Type: "squad", ID: o.v.ID}
+	for _, w := range s.workflows {
+		if w.ws != o.ws || !slices.ContainsFunc(w.v.Steps, func(st multicaapi.WorkflowStep) bool { return st.Handler == from }) {
+			continue
+		}
+		w.v.Steps = slices.Clone(w.v.Steps)
+		for i := range w.v.Steps {
+			if w.v.Steps[i].Handler == from {
+				w.v.Steps[i].Handler = multicaapi.WorkflowHandler{Type: "agent", ID: o.v.LeaderID}
+			}
+		}
+	}
 	return http.StatusNoContent, nil
 }
 
@@ -783,6 +814,303 @@ func (s *Server) setProjectWorkflow(r *http.Request, body []byte) (int, any) {
 	}
 	p.WorkflowID = in.WorkflowID
 	return http.StatusOK, map[string]any{"project": p.Project}
+}
+
+func validMCPServer(name string, config json.RawMessage) bool {
+	var entry map[string]json.RawMessage
+	return name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == "" &&
+		json.Unmarshal(config, &entry) == nil && len(entry) > 0
+}
+
+func (s *Server) listMCPServers(r *http.Request, _ []byte) (int, any) {
+	out := []multicaapi.MCPServer{}
+	for _, m := range s.mcpServers {
+		if m.ws == r.PathValue("id") {
+			out = append(out, m.v.MCPServer)
+		}
+	}
+	return http.StatusOK, out
+}
+
+func (s *Server) createMCPServer(r *http.Request, body []byte) (int, any) {
+	ws := r.PathValue("id")
+	if !s.manager(r, ws) {
+		return http.StatusForbidden, insufficientPermissions
+	}
+	var in multicaapi.MCPServerRequest
+	if json.Unmarshal(body, &in) != nil || !validMCPServer(strings.TrimSpace(in.Name), in.Config) {
+		return http.StatusBadRequest, nil
+	}
+	name := strings.TrimSpace(in.Name)
+	if taken(s.mcpServers, ws, func(m *mcpServer) bool { return m.Name == name }) {
+		return conflict("an MCP server with this name already exists in the workspace")
+	}
+	m := &mcpServer{MCPServer: multicaapi.MCPServer{ID: s.id("mcp"), Name: name}, config: in.Config}
+	s.mcpServers[m.ID] = &held[*mcpServer]{v: m, ws: ws}
+	return http.StatusCreated, m.MCPServer
+}
+
+// mcpServer returns the MCP server a write names. Writes are for workspace
+// owners and admins.
+func (s *Server) mcpServer(r *http.Request) (*mcpServer, int, any) {
+	if !s.manager(r, r.PathValue("id")) {
+		return nil, http.StatusForbidden, insufficientPermissions
+	}
+	m, ok := s.mcpServers[r.PathValue("sid")]
+	if !ok || m.ws != r.PathValue("id") {
+		return nil, http.StatusNotFound, nil
+	}
+	return m.v, 0, nil
+}
+
+func (s *Server) updateMCPServer(r *http.Request, body []byte) (int, any) {
+	m, status, refusal := s.mcpServer(r)
+	if m == nil {
+		return status, refusal
+	}
+	var in multicaapi.MCPServerRequest
+	if json.Unmarshal(body, &in) != nil {
+		return http.StatusBadRequest, nil
+	}
+	name := strings.TrimSpace(in.Name)
+	if name != "" && name != m.Name && taken(s.mcpServers, r.PathValue("id"), func(o *mcpServer) bool { return o.Name == name }) {
+		return conflict("an MCP server with this name already exists in the workspace")
+	}
+	if len(in.Config) == 0 {
+		in.Config = m.config
+	}
+	if !validMCPServer(cmp.Or(name, m.Name), in.Config) {
+		return http.StatusBadRequest, nil
+	}
+	setIf(&m.Name, name)
+	m.config = in.Config
+	return http.StatusOK, m.MCPServer
+}
+
+func (s *Server) deleteMCPServer(r *http.Request, _ []byte) (int, any) {
+	m, status, refusal := s.mcpServer(r)
+	if m == nil {
+		return status, refusal
+	}
+	delete(s.mcpServers, m.ID)
+	for _, a := range s.agents {
+		delete(a.mcpServers, m.ID)
+	}
+	return http.StatusNoContent, nil
+}
+
+// maxQuickActions is the server's limit of active quick actions per
+// workspace.
+const maxQuickActions = 30
+
+func (s *Server) listQuickActions(r *http.Request, _ []byte) (int, any) {
+	archived := r.URL.Query().Get("include_archived") == "true"
+	status, out := list(s.quickActs, r, func(a multicaapi.QuickAction) bool { return archived || a.Status == "active" })
+	return status, map[string]any{"quick_actions": out}
+}
+
+func (s *Server) activeQuickActions(ws string) int {
+	n := 0
+	for _, a := range s.quickActs {
+		if a.ws == ws && a.v.Status == "active" {
+			n++
+		}
+	}
+	return n
+}
+
+const (
+	maxQuickActionName        = 32
+	maxQuickActionDescription = 200
+	maxQuickActionPrompt      = 4000
+)
+
+var (
+	quickActionTemplate = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	quickActionMention  = regexp.MustCompile(`mention://(agent|squad|member|all)/`)
+)
+
+func badRequest(format string, args ...any) (int, any) {
+	return http.StatusBadRequest, map[string]string{"error": fmt.Sprintf(format, args...)}
+}
+
+func quickActionName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", errors.New("name is required")
+	}
+	if utf8.RuneCountInString(name) > maxQuickActionName {
+		return "", fmt.Errorf("name must be at most %d characters", maxQuickActionName)
+	}
+	return name, nil
+}
+
+func quickActionDescription(raw string) (string, error) {
+	description := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(description) > maxQuickActionDescription {
+		return "", fmt.Errorf("description must be at most %d characters", maxQuickActionDescription)
+	}
+	return description, nil
+}
+
+func quickActionPrompt(raw string) (string, error) {
+	prompt := strings.TrimSpace(raw)
+	switch {
+	case prompt == "":
+		return "", errors.New("prompt is required")
+	case utf8.RuneCountInString(prompt) > maxQuickActionPrompt:
+		return "", fmt.Errorf("prompt must be at most %d characters", maxQuickActionPrompt)
+	case quickActionTemplate.MatchString(prompt):
+		return "", fmt.Errorf("template variables are not supported yet; remove %s \u2014 the agent already reads this issue", quickActionTemplate.FindString(prompt))
+	case quickActionMention.MatchString(prompt):
+		return "", errors.New("the prompt cannot @mention an agent, squad, or person; a quick action reaches exactly the one target it is bound to (an issue link is fine)")
+	}
+	return prompt, nil
+}
+
+// quickActionBinding validates the assignee as the server does for a public
+// action, the only kind the client creates: it must exist unarchived in the
+// workspace, and every member must be allowed to invoke it.
+func (s *Server) quickActionBinding(ws, assigneeType, assigneeID string) error {
+	if assigneeType == "" && assigneeID == "" {
+		return nil
+	}
+	if assigneeType != "agent" && assigneeType != "squad" {
+		return errors.New(`assignee_type must be "agent" or "squad"`)
+	}
+	if strings.TrimSpace(assigneeID) == "" {
+		return errors.New("assignee_id is required")
+	}
+	agentID := assigneeID
+	if assigneeType == "squad" {
+		sq, ok := s.squads[assigneeID]
+		if !ok || sq.ws != ws || sq.v.ArchivedAt != nil {
+			return errors.New("assignee not found in this workspace")
+		}
+		agentID = sq.v.LeaderID
+	}
+	a, ok := s.agents[agentID]
+	if !ok || a.ArchivedAt != nil || assigneeType == "agent" && a.workspaceID != ws {
+		return errors.New("assignee not found in this workspace")
+	}
+	// The client sets no invocation targets, so public_to means everyone.
+	if a.PermissionMode != "public_to" {
+		return errors.New("a public quick action must use an agent every workspace member can trigger; make the agent public or set this action to private")
+	}
+	return nil
+}
+
+func (s *Server) createQuickAction(r *http.Request, body []byte) (int, any) {
+	ws, ok := scoped(r)
+	var in multicaapi.QuickActionRequest
+	if !ok || json.Unmarshal(body, &in) != nil || in.Status != "" {
+		return http.StatusBadRequest, nil
+	}
+	if !s.manager(r, ws) {
+		return http.StatusForbidden, insufficientPermissions
+	}
+	name, err := quickActionName(in.Name)
+	var prompt, description string
+	if err == nil {
+		prompt, err = quickActionPrompt(in.Prompt)
+	}
+	if err == nil {
+		description, err = quickActionDescription(in.Description)
+	}
+	if err == nil {
+		err = s.quickActionBinding(ws, in.AssigneeType, in.AssigneeID)
+	}
+	if err != nil {
+		return badRequest("%v", err)
+	}
+	if s.activeQuickActions(ws) >= maxQuickActions {
+		return badRequest("a workspace can have at most %d active quick actions; archive one first", maxQuickActions)
+	}
+	a := multicaapi.QuickAction{ID: s.id("qa"), Name: name, Description: description,
+		AssigneeType: in.AssigneeType, AssigneeID: in.AssigneeID, Prompt: prompt, Status: "active"}
+	s.quickActs[a.ID] = &held[multicaapi.QuickAction]{v: a, ws: ws}
+	return http.StatusCreated, a
+}
+
+// updateQuickAction validates the resulting assignee even when only the
+// status changes, as the server does.
+func (s *Server) updateQuickAction(r *http.Request, body []byte) (int, any) {
+	o, status := lookup(s.quickActs, r, "id")
+	if o == nil {
+		return status, nil
+	}
+	var in multicaapi.QuickActionRequest
+	if json.Unmarshal(body, &in) != nil {
+		return http.StatusBadRequest, nil
+	}
+	if !s.manager(r, o.ws) {
+		return http.StatusForbidden, insufficientPermissions
+	}
+	next := o.v
+	var err error
+	if in.Name != "" {
+		next.Name, err = quickActionName(in.Name)
+	}
+	if err == nil && in.Description != "" {
+		next.Description, err = quickActionDescription(in.Description)
+	}
+	setIf(&next.AssigneeType, in.AssigneeType)
+	setIf(&next.AssigneeID, in.AssigneeID)
+	if err == nil {
+		err = s.quickActionBinding(o.ws, next.AssigneeType, next.AssigneeID)
+	}
+	if err == nil && in.Prompt != "" {
+		next.Prompt, err = quickActionPrompt(in.Prompt)
+	}
+	if err != nil {
+		return badRequest("%v", err)
+	}
+	switch in.Status {
+	case "":
+	case "active", "archived":
+		if in.Status == "active" && o.v.Status != "active" && s.activeQuickActions(o.ws) >= maxQuickActions {
+			return badRequest("a workspace can have at most %d active quick actions", maxQuickActions)
+		}
+		next.Status = in.Status
+	default:
+		return badRequest(`status must be "active" or "archived"`)
+	}
+	o.v = next
+	return http.StatusOK, next
+}
+
+func (s *Server) deleteQuickAction(r *http.Request, _ []byte) (int, any) {
+	o, status := lookup(s.quickActs, r, "id")
+	if o == nil {
+		return status, nil
+	}
+	if !s.manager(r, o.ws) {
+		return http.StatusForbidden, insufficientPermissions
+	}
+	delete(s.quickActs, o.v.ID)
+	return http.StatusNoContent, nil
+}
+
+// MCPServer returns a stored workspace MCP server and its config.
+func (s *Server) MCPServer(id string) (multicaapi.MCPServer, json.RawMessage, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.mcpServers[id]
+	if !ok {
+		return multicaapi.MCPServer{}, nil, false
+	}
+	return o.v.MCPServer, o.v.config, true
+}
+
+// QuickAction returns a stored quick action.
+func (s *Server) QuickAction(id string) (multicaapi.QuickAction, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.quickActs[id]
+	if !ok {
+		return multicaapi.QuickAction{}, false
+	}
+	return o.v, true
 }
 
 // MarkInUse marks a status key or property option ID as used by issues.

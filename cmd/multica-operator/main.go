@@ -79,6 +79,9 @@ func main() {
 		"MulticaProperty":       controller.NewPropertyReconciler(mgr),
 		"MulticaAutopilot":      controller.NewAutopilotReconciler(mgr),
 		"MulticaIssueWorkflow":  controller.NewIssueWorkflowReconciler(mgr),
+		"MulticaMCPServer":      controller.NewMCPServerReconciler(mgr),
+		"MulticaQuickAction":    controller.NewQuickActionReconciler(mgr),
+		"MulticaRuntime":        controller.NewRuntimeReconciler(mgr),
 	} {
 		if err := r.SetupWithManager(mgr); err != nil {
 			log.Error(err, "unable to set up controller", "controller", name)

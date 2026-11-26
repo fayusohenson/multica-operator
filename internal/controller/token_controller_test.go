@@ -7,7 +7,9 @@ import (
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 func token(name, secretName string) *v1alpha1.MulticaToken {
@@ -276,5 +278,56 @@ func TestTokenSecretMetadata(t *testing.T) {
 	}
 	if _, ok := s.Annotations[managedLabelsAnnotation]; ok {
 		t.Fatal("the label record outlived the labels")
+	}
+}
+
+func TestTokenForWorkspace(t *testing.T) {
+	byName := func(name, wsName string) *v1alpha1.MulticaToken {
+		tok := token(name, name)
+		tok.Spec.WorkspaceRef = &v1alpha1.MulticaWorkspaceRef{Name: wsName}
+		return tok
+	}
+	literal := token("literal", "literal")
+	literal.Spec.WorkspaceRef = &v1alpha1.MulticaWorkspaceRef{WorkspaceID: "ops"}
+	elsewhere := byName("elsewhere", "ops")
+	elsewhere.Namespace = "other"
+	e := newEnv(t, byName("a", "ops"), byName("b", "ops"), byName("c", "dev"), literal, token("none", "none"), elsewhere)
+	r := &TokenReconciler{e.base()}
+
+	var got []string
+	for _, req := range r.forWorkspace(t.Context(), workspace("ops")) {
+		if req.Namespace != ns {
+			t.Fatalf("request in namespace %q", req.Namespace)
+		}
+		got = append(got, req.Name)
+	}
+	if strings.Join(got, ",") != "a,b" {
+		t.Fatalf("requests %v, want a,b", got)
+	}
+}
+
+func TestWorkspaceIDChanged(t *testing.T) {
+	ws := func(id, reason string) *v1alpha1.MulticaWorkspace {
+		w := workspace("ops")
+		w.Status.WorkspaceID = id
+		if reason != "" {
+			apiMeta.SetStatusCondition(&w.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason})
+		}
+		return w
+	}
+	for _, tc := range []struct {
+		name     string
+		old, new *v1alpha1.MulticaWorkspace
+		want     bool
+	}{
+		{"id resolved", ws("", ""), ws("ws-1", v1alpha1.ReasonReady), true},
+		{"id changed", ws("ws-1", v1alpha1.ReasonReady), ws("ws-2", v1alpha1.ReasonReady), true},
+		{"only reason changed", ws("ws-1", v1alpha1.ReasonReady), ws("ws-1", v1alpha1.ReasonServerUnresolved), false},
+		{"only spec changed", ws("ws-1", v1alpha1.ReasonReady), ws("ws-1", v1alpha1.ReasonReady), false},
+	} {
+		tc.new.Generation = 2
+		if got := workspaceIDChanged.Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new}); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

@@ -227,3 +227,24 @@ func (s *Server) ExpireInvitation(id string) {
 		inv.expiresAt = time.Now().Add(-time.Minute)
 	}
 }
+
+// role returns the caller's role in a workspace. The admin token's user is an
+// admin unless SetMember gives it another role.
+func (s *Server) role(r *http.Request, ws string) string {
+	caller, role := s.caller(r), ""
+	if caller == AdminUserID {
+		role = "admin"
+	}
+	if m, ok := s.members[[2]string{ws, caller}]; ok {
+		role = m.role
+	}
+	return role
+}
+
+// manager reports a caller who is a workspace owner or admin.
+func (s *Server) manager(r *http.Request, ws string) bool {
+	role := s.role(r, ws)
+	return role == "owner" || role == "admin"
+}
+
+var insufficientPermissions = map[string]string{"error": "insufficient permissions"}

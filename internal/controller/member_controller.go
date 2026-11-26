@@ -250,11 +250,12 @@ func (r *MemberReconciler) peers(ctx context.Context, m *v1alpha1.MulticaMember,
 }
 
 // older reports whether a was created before b, breaking ties by name.
-func older(a, b *v1alpha1.MulticaMember) bool {
-	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
-		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+func older(a, b metav1.Object) bool {
+	ta, tb := a.GetCreationTimestamp(), b.GetCreationTimestamp()
+	if !ta.Equal(&tb) {
+		return ta.Before(&tb)
 	}
-	return a.Name < b.Name
+	return a.GetName() < b.GetName()
 }
 
 func findMember(members []multicaapi.Member, email string) (multicaapi.Member, bool) {

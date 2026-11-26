@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
@@ -24,6 +26,7 @@ const retryUnresolved = time.Minute
 
 type apiReconciler struct {
 	client.Client
+	APIReader      client.Reader
 	Scheme         *runtime.Scheme
 	NewClient      func(multicaapi.Config) *multicaapi.Client
 	NewProvisioner func(databaseURL string) provision.Provisioner
@@ -35,6 +38,7 @@ type apiReconciler struct {
 func newAPIReconciler(mgr ctrl.Manager) apiReconciler {
 	return apiReconciler{
 		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		NewClient:      multicaapi.New,
 		NewProvisioner: newPostgres,
@@ -87,6 +91,22 @@ func (r *apiReconciler) accountAPI(ctx context.Context, namespace, name string) 
 	return api, sa.Status.WorkspaceID, nil
 }
 
+// actAs returns a client acting as account, or else as server's admin
+// token in workspace ws, and the workspace ID.
+func (r *apiReconciler) actAs(ctx context.Context, namespace string, account *v1alpha1.MulticaAccountRef,
+	server *v1alpha1.MulticaServerRef, ws *v1alpha1.MulticaWorkspaceRef,
+) (*multicaapi.Client, string, error) {
+	if account != nil {
+		return r.accountAPI(ctx, namespace, account.Name)
+	}
+	api, err := r.api(ctx, namespace, *server)
+	if err != nil {
+		return nil, "", err
+	}
+	wsID, err := r.workspaceID(ctx, namespace, *ws)
+	return api, wsID, err
+}
+
 // account returns the named MulticaServiceAccount once it has a user ID.
 func (r *apiReconciler) account(ctx context.Context, namespace, name string) (*v1alpha1.MulticaServiceAccount, error) {
 	var sa v1alpha1.MulticaServiceAccount
@@ -110,18 +130,24 @@ func (e missingKeyError) Error() string { return e.msg }
 // secretKey reads a Secret key, with def as the default key. A missing
 // Secret or key returns missingKeyError.
 func secretKey(ctx context.Context, c client.Reader, namespace string, ref v1alpha1.KeySelector, def string) (string, error) {
+	v, _, err := secretValue(ctx, c, namespace, ref, def)
+	return v, err
+}
+
+// secretValue is secretKey, also returning the Secret's resourceVersion.
+func secretValue(ctx context.Context, c client.Reader, namespace string, ref v1alpha1.KeySelector, def string) (string, string, error) {
 	var secret corev1.Secret
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", missingKeyError{fmt.Sprintf("Secret %q not found", ref.Name)}
+			return "", "", missingKeyError{fmt.Sprintf("Secret %q not found", ref.Name)}
 		}
-		return "", err
+		return "", "", err
 	}
 	v := secret.Data[ref.KeyOr(def)]
 	if len(v) == 0 {
-		return "", missingKeyError{fmt.Sprintf("Secret %q has no %q key", ref.Name, ref.KeyOr(def))}
+		return "", "", missingKeyError{fmt.Sprintf("Secret %q has no %q key", ref.Name, ref.KeyOr(def))}
 	}
-	return string(v), nil
+	return string(v), secret.ResourceVersion, nil
 }
 
 // adminToken reads a server's admin token, reporting AdminTokenUnavailable.
@@ -226,6 +252,49 @@ func (r *apiReconciler) refID(ctx context.Context, namespace string, ref v1alpha
 		return id, nil
 	}
 	return "", parked(v1alpha1.ReasonReferenceUnresolved, retryUnresolved, "%s %q has no ID yet", kind, ref.Name)
+}
+
+// liveID returns obj's remote ID, reading past the cache if it has none. A
+// cache that missed an ID just recorded would otherwise create a second
+// remote object, which nothing catches for kinds without a unique key.
+func (r *apiReconciler) liveID(ctx context.Context, obj remote) (string, error) {
+	if id := obj.RemoteID(); id != "" {
+		return id, nil
+	}
+	live := obj.DeepCopyObject().(remote)
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
+		return "", err
+	}
+	return live.RemoteID(), nil
+}
+
+// refIDs returns ids and the remote IDs of refs, of the kind newObj
+// returns, sorted and deduplicated, or nil if both are unset.
+func (r *apiReconciler) refIDs(ctx context.Context, namespace string, ids *[]string, refs []v1alpha1.LocalObjectReference, newObj func() remote) (*[]string, error) {
+	if ids == nil && refs == nil {
+		return nil, nil
+	}
+	out := slices.Clone(ptr.Deref(ids, []string{}))
+	for _, ref := range refs {
+		id, err := r.refID(ctx, namespace, v1alpha1.MulticaRef{Name: ref.Name}, newObj())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return &out, nil
+}
+
+// assignee returns the assignee's type and ID.
+func (r *apiReconciler) assignee(ctx context.Context, namespace string, a v1alpha1.Assignee) (string, string, error) {
+	if a.Agent != nil {
+		id, err := r.refID(ctx, namespace, *a.Agent, &v1alpha1.MulticaAgent{})
+		return "agent", id, err
+	}
+	id, err := r.refID(ctx, namespace, *a.Squad, &v1alpha1.MulticaSquad{})
+	return "squad", id, err
 }
 
 func (r *apiReconciler) workspace(ctx context.Context, namespace, name string) (*v1alpha1.MulticaWorkspace, error) {

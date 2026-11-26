@@ -99,6 +99,28 @@ spec:
                 - id
                 - type
                 type: object
+              members:
+                description: |-
+                  Members are the members of a Private project, as MulticaMembers or
+                  user IDs, besides the operator's account and a member lead. Unset
+                  leaves them alone.
+                items:
+                  description: |-
+                    MulticaRef selects a remote object: a custom resource of the kind each
+                    field names, in the same namespace, or a literal ID.
+                  properties:
+                    id:
+                      minLength: 1
+                      type: string
+                    name:
+                      minLength: 1
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of name and id must be set
+                    rule: has(self.name) != has(self.id)
+                type: array
+                x-kubernetes-list-type: atomic
               priority:
                 description: ProjectPriority is a project's priority.
                 enum:
@@ -108,6 +130,33 @@ spec:
                 - Low
                 - None
                 type: string
+              repositories:
+                description: |-
+                  Repositories replaces the project's repository resources; [] removes
+                  them. Unset leaves them alone. Order is display order.
+                items:
+                  description: ProjectRepository is a git repository the project's
+                    agents work on.
+                  properties:
+                    label:
+                      type: string
+                    ref:
+                      description: |-
+                        Ref is the branch, tag, or commit to check out; unset uses the default
+                        branch.
+                      pattern: ^\S+$
+                      type: string
+                    url:
+                      description: URL is an http(s) or SSH git URL.
+                      pattern: ^\S+$
+                      type: string
+                  required:
+                  - url
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - url
+                x-kubernetes-list-type: map
               serverRef:
                 description: MulticaServerRef names a MulticaServer in the same namespace.
                 properties:
@@ -135,6 +184,14 @@ spec:
                 type: string
               title:
                 minLength: 1
+                type: string
+              visibility:
+                description: |-
+                  Visibility Private shows the project to its members only. The
+                  operator's account stays a member, so it keeps access.
+                enum:
+                - Workspace
+                - Private
                 type: string
               workflowRef:
                 description: |-
@@ -177,6 +234,10 @@ spec:
             - title
             - workspaceRef
             type: object
+            x-kubernetes-validations:
+            - message: 'members requires visibility: Private'
+              rule: '!has(self.members) || has(self.visibility) && self.visibility
+                == ''Private'''
           status:
             description: MulticaProjectStatus defines the observed state of a project.
             properties:

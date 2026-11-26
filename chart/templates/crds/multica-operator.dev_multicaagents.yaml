@@ -165,6 +165,61 @@ spec:
                   prompt.
                 maxLength: 255
                 type: string
+              env:
+                description: |-
+                  Env replaces the environment variables of the agent's runs; [] removes
+                  them. Unset leaves them alone. Multica does not return values, so only
+                  a changed number of variables is corrected; Secret changes apply
+                  within 10 minutes.
+                items:
+                  description: AgentEnvVar is an environment variable of the agent's
+                    runs.
+                  properties:
+                    name:
+                      pattern: ^[^=]+$
+                      type: string
+                    value:
+                      description: |-
+                        Value may not be "****", which Multica reads as "keep the stored
+                        value".
+                      type: string
+                      x-kubernetes-validations:
+                      - message: value "****" is reserved by Multica; read it from
+                          a Secret with valueFrom
+                        rule: self != '****'
+                    valueFrom:
+                      description: ValueFrom reads the value from a Secret key, which
+                        defaults to name.
+                      properties:
+                        secretKeyRef:
+                          description: KeySelector selects a key of a ConfigMap or
+                            Secret in the same namespace.
+                          properties:
+                            key:
+                              description: |-
+                                Key in the object's data. Each field that uses a KeySelector documents
+                                its default.
+                              minLength: 1
+                              type: string
+                            name:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                      required:
+                      - secretKeyRef
+                      type: object
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: value and valueFrom are mutually exclusive
+                    rule: '!(has(self.value) && has(self.valueFrom))'
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               instructions:
                 description: Instructions are given to the agent on every run.
                 type: string
@@ -174,6 +229,30 @@ spec:
                 maximum: 50
                 minimum: 1
                 type: integer
+              mcpServerIDs:
+                description: |-
+                  MCPServerIDs and mcpServerRefs together are the workspace MCP servers
+                  attached to the agent, each enabled. Both unset leaves them alone; []
+                  detaches all.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              mcpServerRefs:
+                description: |-
+                  MCPServerRefs names MulticaMCPServers attached to the agent, with
+                  mcpServerIDs.
+                items:
+                  description: LocalObjectReference names an object in the same namespace.
+                  properties:
+                    name:
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               model:
                 description: Model overrides the runtime's default model.
                 type: string
@@ -219,6 +298,18 @@ spec:
                     type: object
                 required:
                 - configMapKeyRef
+                type: object
+              runtimeRef:
+                description: |-
+                  RuntimeRef binds the agent to a MulticaRuntime in the same namespace
+                  and workspace once it finds a registered runtime and is not in
+                  Conflict, and follows it when its runtime ID changes.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
                 type: object
               serverRef:
                 description: ServerRef creates the agent as the admin token's account.
@@ -282,8 +373,10 @@ spec:
             - message: workspaceRef is required with serverRef and comes from the
                 account with accountRef
               rule: has(self.accountRef) != has(self.workspaceRef)
-            - message: exactly one of runtimeID and runtimeIDFrom must be set
-              rule: has(self.runtimeID) != has(self.runtimeIDFrom)
+            - message: exactly one of runtimeID, runtimeIDFrom, and runtimeRef must
+                be set
+              rule: '[has(self.runtimeID), has(self.runtimeIDFrom), has(self.runtimeRef)].exists_one(x,
+                x)'
             - message: accountRef is immutable; recreate the resource
               rule: has(self.accountRef) == has(oldSelf.accountRef) && (!has(self.accountRef)
                 || self.accountRef == oldSelf.accountRef)
@@ -361,6 +454,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              envHash:
+                description: EnvHash identifies the env last written.
+                type: string
               runtimeID:
                 type: string
               workspaceID:

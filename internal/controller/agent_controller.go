@@ -2,17 +2,23 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const agentFinalizer = "multica-operator.dev/agent"
@@ -38,15 +44,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 // target returns the client and workspace the agent is managed with.
 func (r *AgentReconciler) target(ctx context.Context, agt *v1alpha1.MulticaAgent) (*multicaapi.Client, string, error) {
-	if ref := agt.Spec.AccountRef; ref != nil {
-		return r.accountAPI(ctx, agt.Namespace, ref.Name)
-	}
-	api, err := r.api(ctx, agt.Namespace, *agt.Spec.ServerRef)
-	if err != nil {
-		return nil, "", err
-	}
-	wsID, err := r.workspaceID(ctx, agt.Namespace, *agt.Spec.WorkspaceRef)
-	return api, wsID, err
+	return r.actAs(ctx, agt.Namespace, agt.Spec.AccountRef, agt.Spec.ServerRef, agt.Spec.WorkspaceRef)
 }
 
 func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent) error {
@@ -55,10 +53,14 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 		return err
 	}
 	runtimeID := agt.Spec.RuntimeID
-	if from := agt.Spec.RuntimeIDFrom; from != nil {
-		if runtimeID, err = r.runtimeIDFrom(ctx, agt.Namespace, from); err != nil {
-			return err
-		}
+	switch {
+	case agt.Spec.RuntimeIDFrom != nil:
+		runtimeID, err = r.runtimeIDFrom(ctx, agt.Namespace, agt.Spec.RuntimeIDFrom)
+	case agt.Spec.RuntimeRef != nil:
+		runtimeID, err = r.runtimeRef(ctx, agt.Namespace, agt.Spec.RuntimeRef.Name, wsID)
+	}
+	if err != nil {
+		return err
 	}
 	agt.Status.WorkspaceID, agt.Status.RuntimeID = wsID, runtimeID
 
@@ -77,19 +79,17 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 		desired.ConversationStarters = append(desired.ConversationStarters, multicaapi.ConversationStarter(s))
 	}
 
-	var skills *[]string
-	if agt.Spec.SkillIDs != nil || agt.Spec.SkillRefs != nil {
-		ids := slices.Clone(ptr.Deref(agt.Spec.SkillIDs, []string{}))
-		for _, ref := range agt.Spec.SkillRefs {
-			id, err := r.refID(ctx, agt.Namespace, v1alpha1.MulticaRef{Name: ref.Name}, &v1alpha1.MulticaSkill{})
-			if err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		ids = slices.Compact(ids)
-		skills = &ids
+	skills, err := r.refIDs(ctx, agt.Namespace, agt.Spec.SkillIDs, agt.Spec.SkillRefs, func() remote { return &v1alpha1.MulticaSkill{} })
+	if err != nil {
+		return err
+	}
+	mcpServers, err := r.refIDs(ctx, agt.Namespace, agt.Spec.MCPServerIDs, agt.Spec.MCPServerRefs, func() remote { return &v1alpha1.MulticaMCPServer{} })
+	if err != nil {
+		return err
+	}
+	env, envFingerprint, err := r.env(ctx, agt)
+	if err != nil {
+		return err
 	}
 
 	var got multicaapi.Agent
@@ -126,7 +126,71 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 			return err
 		}
 	}
+	if mcpServers != nil {
+		if err := applyAgentMCPServers(ctx, api, wsID, got.ID, *mcpServers); err != nil {
+			return err
+		}
+	}
+	if env == nil {
+		agt.Status.EnvHash = ""
+	} else if hash := hashOf(got.ID, envFingerprint); hash != agt.Status.EnvHash || got.CustomEnvKeyCount != len(env) {
+		if err := api.SetAgentEnv(ctx, wsID, got.ID, env); err != nil {
+			return err
+		}
+		agt.Status.EnvHash = hash
+	}
 	return converge(desired, got, func() (multicaapi.Agent, error) { return api.UpdateAgent(ctx, wsID, got.ID, desired) })
+}
+
+// env resolves spec.env, reading valueFrom Secret keys, or returns nil if
+// it is unset. fingerprint changes with spec.env and the Secrets it reads.
+func (r *AgentReconciler) env(ctx context.Context, agt *v1alpha1.MulticaAgent) (env map[string]string, fingerprint string, err error) {
+	if agt.Spec.Env == nil {
+		return nil, "", nil
+	}
+	env, secrets := map[string]string{}, map[string]string{}
+	for _, v := range *agt.Spec.Env {
+		if v.ValueFrom == nil {
+			env[v.Name] = v.Value
+			continue
+		}
+		val, rv, err := secretValue(ctx, r.Client, agt.Namespace, v.ValueFrom.SecretKeyRef, v.Name)
+		if errors.As(err, new(missingKeyError)) {
+			return nil, "", parked(v1alpha1.ReasonSecretUnavailable, retryUnresolved, "env %s: %v", v.Name, err)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		env[v.Name], secrets[v.ValueFrom.SecretKeyRef.Name] = val, rv
+	}
+	return env, hashOf(*agt.Spec.Env, secrets), nil
+}
+
+// applyAgentMCPServers attaches exactly the MCP servers in want, enabled.
+func applyAgentMCPServers(ctx context.Context, api *multicaapi.Client, wsID, agentID string, want []string) error {
+	got, err := api.ListAgentMCPServers(ctx, wsID, agentID)
+	if err != nil {
+		return err
+	}
+	for _, s := range got {
+		switch {
+		case !slices.Contains(want, s.ID):
+			err = api.RemoveAgentMCPServer(ctx, wsID, agentID, s.ID)
+		case !s.Enabled:
+			err = api.SetAgentMCPServerEnabled(ctx, wsID, agentID, s.ID, true)
+		}
+		if err != nil && !multicaapi.IsNotFound(err) {
+			return err
+		}
+	}
+	for _, id := range want {
+		if !slices.ContainsFunc(got, func(s multicaapi.MCPServer) bool { return s.ID == id }) {
+			if err := api.AddAgentMCPServer(ctx, wsID, agentID, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // publishID writes the agent ID to spec.agentIDConfigMap.
@@ -200,7 +264,65 @@ func (r *AgentReconciler) cleanup(ctx context.Context, agt *v1alpha1.MulticaAgen
 	return err
 }
 
+// runtimeRef returns the runtime ID of the named MulticaRuntime once it has
+// bound to one in workspace wsID. Settings that have not converged do not
+// hold agents back, but a Conflict resource does not manage the runtime, and
+// a RuntimeNotRegistered one still reports the ID of a runtime that is gone.
+func (r *AgentReconciler) runtimeRef(ctx context.Context, namespace, name, wsID string) (string, error) {
+	var rt v1alpha1.MulticaRuntime
+	id, err := r.refID(ctx, namespace, v1alpha1.MulticaRef{Name: name}, &rt)
+	if err != nil {
+		return "", err
+	}
+	if rt.Status.WorkspaceID != wsID {
+		return "", parked(v1alpha1.ReasonReferenceUnresolved, retryUnresolved,
+			"MulticaRuntime %q is in workspace %q, not the agent's workspace %q", name, rt.Status.WorkspaceID, wsID)
+	}
+	if c := apiMeta.FindStatusCondition(rt.Status.Conditions, v1alpha1.ConditionReady); c != nil &&
+		(c.Reason == v1alpha1.ReasonConflict || c.Reason == v1alpha1.ReasonRuntimeNotRegistered) {
+		return "", parked(v1alpha1.ReasonReferenceUnresolved, retryUnresolved, "MulticaRuntime %q is %s", name, c.Reason)
+	}
+	return id, nil
+}
+
+// forRuntime returns the MulticaAgents whose runtimeRef names rt.
+func (r *AgentReconciler) forRuntime(ctx context.Context, rt client.Object) []reconcile.Request {
+	var list v1alpha1.MulticaAgentList
+	if err := r.List(ctx, &list, client.InNamespace(rt.GetNamespace())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing MulticaAgents for a MulticaRuntime")
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, a := range list.Items {
+		if ref := a.Spec.RuntimeRef; ref != nil && ref.Name == rt.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&a)})
+		}
+	}
+	return reqs
+}
+
+// runtimeBindingChanged passes MulticaRuntime updates that change what a
+// runtimeRef resolves to, skipping the status writes that follow a daemon's
+// heartbeat.
+var runtimeBindingChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, ok1 := e.ObjectOld.(*v1alpha1.MulticaRuntime)
+	n, ok2 := e.ObjectNew.(*v1alpha1.MulticaRuntime)
+	if !ok1 || !ok2 {
+		return true
+	}
+	reason := func(rt *v1alpha1.MulticaRuntime) string {
+		if c := apiMeta.FindStatusCondition(rt.Status.Conditions, v1alpha1.ConditionReady); c != nil {
+			return c.Reason
+		}
+		return ""
+	}
+	return o.Status.RuntimeID != n.Status.RuntimeID || o.Status.WorkspaceID != n.Status.WorkspaceID || reason(o) != reason(n)
+}}
+
 // SetupWithManager registers the controller.
 func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.MulticaAgent{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.MulticaAgent{}).
+		Watches(&v1alpha1.MulticaRuntime{}, handler.EnqueueRequestsFromMapFunc(r.forRuntime),
+			builder.WithPredicates(runtimeBindingChanged)).
+		Complete(r)
 }

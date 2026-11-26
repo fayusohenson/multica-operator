@@ -364,7 +364,7 @@ func databaseURL(srv *v1alpha1.MulticaServer, env map[string]string) (string, er
 	return u.String(), nil
 }
 
-func hashOf(data ...map[string][]byte) string {
+func hashOf(data ...any) string {
 	b, _ := json.Marshal(data)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])

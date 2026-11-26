@@ -54,14 +54,15 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 		WithStatusSubresource(&v1alpha1.MulticaServer{}, &v1alpha1.MulticaWorkspace{}, &v1alpha1.MulticaToken{},
 			&v1alpha1.MulticaAgent{}, &v1alpha1.MulticaProject{}, &v1alpha1.MulticaServiceAccount{}, &v1alpha1.MulticaMember{},
 			&v1alpha1.MulticaSkill{}, &v1alpha1.MulticaSquad{}, &v1alpha1.MulticaLabel{}, &v1alpha1.MulticaIssueStatus{},
-			&v1alpha1.MulticaProperty{}, &v1alpha1.MulticaAutopilot{}, &v1alpha1.MulticaIssueWorkflow{}).
+			&v1alpha1.MulticaProperty{}, &v1alpha1.MulticaAutopilot{}, &v1alpha1.MulticaIssueWorkflow{},
+			&v1alpha1.MulticaMCPServer{}, &v1alpha1.MulticaQuickAction{}, &v1alpha1.MulticaRuntime{}).
 		WithObjects(append(objs, admin, externalServer())...).
 		Build()
 	return &env{t: t, c: c, srv: fake.New(), events: events.NewFakeRecorder(10)}
 }
 
 func (e *env) base() apiReconciler {
-	return apiReconciler{Client: e.c, Scheme: testScheme, Recorder: e.events, NewProvisioner: e.provisioner, NewClient: func(cfg multicaapi.Config) *multicaapi.Client {
+	return apiReconciler{Client: e.c, APIReader: e.c, Scheme: testScheme, Recorder: e.events, NewProvisioner: e.provisioner, NewClient: func(cfg multicaapi.Config) *multicaapi.Client {
 		cfg.HTTPClient = e.srv.Client()
 		return multicaapi.New(cfg)
 	}}

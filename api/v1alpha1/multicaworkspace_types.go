@@ -1,8 +1,19 @@
 package v1alpha1
 
 import (
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// WorkspaceRepository is a git repository the workspace's agents work on.
+type WorkspaceRepository struct {
+	// URL is an http(s) or SSH git URL.
+	// +kubebuilder:validation:Pattern=`^\S+$`
+	URL string `json:"url"`
+
+	// +optional
+	Description string `json:"description,omitempty"`
+}
 
 // MulticaWorkspaceSpec defines the desired state of a workspace.
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.slug) == has(self.slug) && (!has(self.slug) || self.slug == oldSelf.slug)",message="slug is immutable"
@@ -32,6 +43,19 @@ type MulticaWorkspaceSpec struct {
 	// Context is given to every agent in the workspace.
 	// +optional
 	Context string `json:"context,omitempty"`
+
+	// Repositories replaces the workspace's repositories; [] removes them.
+	// Unset leaves them alone.
+	// +listType=map
+	// +listMapKey=url
+	// +optional
+	Repositories *[]WorkspaceRepository `json:"repositories,omitempty"`
+
+	// Settings sets these keys of the workspace's settings, e.g.
+	// github_enabled. Other keys, including ones removed here, are left
+	// alone.
+	// +optional
+	Settings map[string]apiextensionsv1.JSON `json:"settings,omitempty"`
 
 	// AdoptionPolicy applies when a workspace with this slug exists that this
 	// resource did not create. Never (default) reports Conflict and leaves it

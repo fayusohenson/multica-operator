@@ -10,8 +10,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const tokenFinalizer = "multica-operator.dev/token"
@@ -167,7 +172,37 @@ func (r *TokenReconciler) release(ctx context.Context, tok *v1alpha1.MulticaToke
 	return r.Update(ctx, secret)
 }
 
+// forWorkspace returns the MulticaTokens whose workspaceRef names ws.
+func (r *TokenReconciler) forWorkspace(ctx context.Context, ws client.Object) []reconcile.Request {
+	var list v1alpha1.MulticaTokenList
+	if err := r.List(ctx, &list, client.InNamespace(ws.GetNamespace())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing MulticaTokens for a MulticaWorkspace")
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, t := range list.Items {
+		if ref := t.Spec.WorkspaceRef; ref != nil && ref.Name == ws.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&t)})
+		}
+	}
+	return reqs
+}
+
+// workspaceIDChanged passes MulticaWorkspace updates that change
+// status.workspaceID, the only workspace field a token apply reads.
+var workspaceIDChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	o, ok1 := e.ObjectOld.(*v1alpha1.MulticaWorkspace)
+	n, ok2 := e.ObjectNew.(*v1alpha1.MulticaWorkspace)
+	if !ok1 || !ok2 {
+		return true
+	}
+	return o.Status.WorkspaceID != n.Status.WorkspaceID
+}}
+
 // SetupWithManager registers the controller.
 func (r *TokenReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.MulticaToken{}).Owns(&corev1.Secret{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.MulticaToken{}).Owns(&corev1.Secret{}).
+		Watches(&v1alpha1.MulticaWorkspace{}, handler.EnqueueRequestsFromMapFunc(r.forWorkspace),
+			builder.WithPredicates(workspaceIDChanged)).
+		Complete(r)
 }

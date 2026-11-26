@@ -20,7 +20,7 @@ type MulticaServerSpec struct {
 	// +optional
 	External *MulticaExternalServerSpec `json:"external,omitempty"`
 
-	// Image is the backend image, e.g. ghcr.io/multica-ai/multica-backend:v0.11.1.
+	// Image is the backend image, e.g. ghcr.io/multica-ai/multica-backend:v0.13.0.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	Image string `json:"image,omitempty"`
@@ -163,7 +163,7 @@ type MulticaPostgresSpec struct {
 
 // MulticaWebSpec configures the web frontend.
 type MulticaWebSpec struct {
-	// Image is the frontend image, e.g. ghcr.io/multica-ai/multica-web:v0.11.1.
+	// Image is the frontend image, e.g. ghcr.io/multica-ai/multica-web:v0.13.0.
 	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
 

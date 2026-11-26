@@ -13,7 +13,7 @@ func autopilotObj(name string) *v1alpha1.MulticaAutopilot {
 		ObjectMeta: meta(name),
 		Spec: v1alpha1.MulticaAutopilotSpec{
 			ServerRef: serverRef(), WorkspaceRef: wsRef(), Title: "Nightly triage", Description: "Triage new issues.",
-			Assignee:      v1alpha1.AutopilotAssignee{Agent: &v1alpha1.MulticaRef{Name: "lead"}},
+			Assignee:      v1alpha1.Assignee{Agent: &v1alpha1.MulticaRef{Name: "lead"}},
 			ExecutionMode: v1alpha1.AutopilotExecutionModeCreateIssue,
 			Subscribers:   &[]v1alpha1.MulticaRef{{ID: "user-1"}},
 			Triggers: &[]v1alpha1.AutopilotTrigger{

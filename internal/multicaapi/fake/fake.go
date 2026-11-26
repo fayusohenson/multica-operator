@@ -45,12 +45,21 @@ type Request struct {
 type agent struct {
 	multicaapi.Agent
 	workspaceID string
+	owner       string
+	env         map[string]string
+	mcpServers  map[string]bool
 }
 
 type project struct {
 	multicaapi.Project
 	workspaceID string
+	creator     string
+	members     []string
+	resources   []multicaapi.ProjectResource
 }
+
+// AdminUserID is the user ID of the token mul_admin.
+const AdminUserID = "user-admin"
 
 type member struct {
 	id   string
@@ -87,6 +96,11 @@ type Server struct {
 	properties  map[string]*held[multicaapi.Property]
 	autopilots  map[string]*held[*autopilot]
 	workflows   map[string]*held[multicaapi.IssueWorkflow]
+	mcpServers  map[string]*held[*mcpServer]
+	quickActs   map[string]*held[multicaapi.QuickAction]
+	runtimes    map[string]*held[multicaapi.Runtime]
+	busy        map[string]bool
+	qoder       map[string]bool
 	inUse       map[string]bool
 }
 
@@ -109,9 +123,15 @@ func New() *Server {
 		properties:  map[string]*held[multicaapi.Property]{},
 		autopilots:  map[string]*held[*autopilot]{},
 		workflows:   map[string]*held[multicaapi.IssueWorkflow]{},
+		mcpServers:  map[string]*held[*mcpServer]{},
+		quickActs:   map[string]*held[multicaapi.QuickAction]{},
+		runtimes:    map[string]*held[multicaapi.Runtime]{},
+		busy:        map[string]bool{},
+		qoder:       map[string]bool{},
 		inUse:       map[string]bool{},
 	}
 	routes := map[string]func(*http.Request, []byte) (int, any){
+		"GET /api/me":                                            s.me,
 		"GET /api/workspaces":                                    s.listWorkspaces,
 		"POST /api/workspaces":                                   s.createWorkspace,
 		"GET /api/workspaces/{id}":                               s.getWorkspace,
@@ -132,12 +152,19 @@ func New() *Server {
 		"PUT /api/agents/{id}/skills":                            s.setAgentSkills,
 		"POST /api/agents/{id}/archive":                          s.archiveAgent,
 		"POST /api/agents/{id}/restore":                          s.restoreAgent,
+		"PUT /api/agents/{id}/env":                               s.setAgentEnv,
+		"GET /api/agents/{id}/mcp-servers":                       s.listAgentMCPServers,
+		"POST /api/agents/{id}/mcp-servers":                      s.addAgentMCPServer,
+		"PUT /api/agents/{id}/mcp-servers/{sid}/enabled":         s.setAgentMCPServerEnabled,
+		"DELETE /api/agents/{id}/mcp-servers/{sid}":              s.removeAgentMCPServer,
 		"POST /api/projects":                                     s.createProject,
 		"GET /api/projects/{id}":                                 s.getProject,
 		"PUT /api/projects/{id}":                                 s.updateProject,
 		"DELETE /api/projects/{id}":                              s.deleteProject,
 	}
 	maps.Copy(routes, s.objectRoutes())
+	maps.Copy(routes, s.projectRoutes())
+	maps.Copy(routes, s.runtimeRoutes())
 	for pattern, h := range routes {
 		s.mux.HandleFunc(pattern, s.serve(h))
 	}
@@ -194,6 +221,21 @@ func (s *Server) id(prefix string) string {
 	return fmt.Sprintf("%s-%04d", prefix, s.seq)
 }
 
+// caller returns the user ID of the request's token.
+func (s *Server) caller(r *http.Request) string {
+	value := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	for _, t := range s.tokens {
+		if t.Value == value {
+			return t.UserID
+		}
+	}
+	return AdminUserID
+}
+
+func (s *Server) me(r *http.Request, _ []byte) (int, any) {
+	return http.StatusOK, multicaapi.User{ID: s.caller(r)}
+}
+
 // HideWorkspaces makes workspace listings empty, as for an account that
 // lost access to every workspace.
 func (s *Server) HideWorkspaces() {
@@ -236,6 +278,7 @@ func (s *Server) createWorkspace(_ *http.Request, body []byte) (int, any) {
 	}
 	w.ID = s.id("ws")
 	w.Name = strings.TrimSpace(w.Name)
+	w.Repos, w.Settings = []multicaapi.WorkspaceRepo{}, map[string]json.RawMessage{}
 	s.workspaces[w.ID] = &w
 	return http.StatusCreated, w
 }
@@ -254,10 +297,21 @@ func (s *Server) updateWorkspace(r *http.Request, body []byte) (int, any) {
 		return http.StatusNotFound, nil
 	}
 	slug := w.Slug
-	if json.Unmarshal(body, w) != nil {
+	var in multicaapi.WorkspaceRequest
+	if json.Unmarshal(body, &in) != nil || json.Unmarshal(body, w) != nil {
 		return http.StatusBadRequest, nil
 	}
+	if in.Settings != nil {
+		w.Settings = in.Settings
+	}
 	w.Slug, w.Name = slug, strings.TrimSpace(w.Name)
+	for i := range w.Repos {
+		w.Repos[i].URL = strings.TrimSpace(w.Repos[i].URL)
+	}
+	// As the server does for its retired PR switch.
+	if _, ok := w.Settings["pr_merge_status"]; ok {
+		w.Settings["pr_auto_complete_enabled"] = json.RawMessage("false")
+	}
 	return http.StatusOK, w
 }
 
@@ -339,7 +393,7 @@ func (s *Server) createAgent(r *http.Request, body []byte) (int, any) {
 		return http.StatusBadRequest, nil
 	}
 	var in multicaapi.AgentRequest
-	a := &agent{workspaceID: ws}
+	a := &agent{workspaceID: ws, owner: s.caller(r)}
 	if json.Unmarshal(body, &in) != nil || json.Unmarshal(body, &a.Agent) != nil || in.Name == "" || in.RuntimeID == "" {
 		return http.StatusBadRequest, nil
 	}
@@ -356,6 +410,7 @@ func (s *Server) createAgent(r *http.Request, body []byte) (int, any) {
 		a.PermissionMode = "private"
 	}
 	a.Skills = skills(in.SkillIDs)
+	a.mcpServers = map[string]bool{}
 	trimStarters(a.ConversationStarters)
 	s.agents[a.ID] = a
 	return http.StatusCreated, a.Agent
@@ -379,6 +434,97 @@ func (s *Server) updateAgent(r *http.Request, body []byte) (int, any) {
 	}
 	trimStarters(a.ConversationStarters)
 	return http.StatusOK, a.Agent
+}
+
+func (s *Server) setAgentEnv(r *http.Request, body []byte) (int, any) {
+	a, status := s.agent(r)
+	if a == nil {
+		return status, nil
+	}
+	var in struct {
+		CustomEnv map[string]string `json:"custom_env"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return http.StatusBadRequest, nil
+	}
+	env := map[string]string{}
+	for k, v := range in.CustomEnv {
+		if v != "****" {
+			env[k] = v
+		} else if old, ok := a.env[k]; ok {
+			env[k] = old
+		}
+	}
+	a.env, a.CustomEnvKeyCount = env, len(env)
+	return http.StatusOK, map[string]any{"agent_id": a.ID, "custom_env": env}
+}
+
+func (s *Server) agentMCPServers(a *agent) []multicaapi.MCPServer {
+	out := []multicaapi.MCPServer{}
+	for _, id := range slices.Sorted(maps.Keys(a.mcpServers)) {
+		if m, ok := s.mcpServers[id]; ok {
+			out = append(out, multicaapi.MCPServer{ID: id, Name: m.v.Name, Enabled: a.mcpServers[id]})
+		}
+	}
+	return out
+}
+
+func (s *Server) listAgentMCPServers(r *http.Request, _ []byte) (int, any) {
+	a, status := s.agent(r)
+	if a == nil {
+		return status, nil
+	}
+	return http.StatusOK, s.agentMCPServers(a)
+}
+
+func (s *Server) addAgentMCPServer(r *http.Request, body []byte) (int, any) {
+	a, status := s.agent(r)
+	if a == nil {
+		return status, nil
+	}
+	var in struct {
+		ServerID string `json:"server_id"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return http.StatusBadRequest, nil
+	}
+	if m, ok := s.mcpServers[in.ServerID]; !ok || m.ws != a.workspaceID {
+		return http.StatusNotFound, map[string]string{"error": "MCP server not found in this workspace"}
+	}
+	if _, ok := a.mcpServers[in.ServerID]; !ok {
+		a.mcpServers[in.ServerID] = true
+	}
+	return http.StatusOK, s.agentMCPServers(a)
+}
+
+func (s *Server) setAgentMCPServerEnabled(r *http.Request, body []byte) (int, any) {
+	a, status := s.agent(r)
+	if a == nil {
+		return status, nil
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.Unmarshal(body, &in) != nil || in.Enabled == nil {
+		return http.StatusBadRequest, nil
+	}
+	if _, ok := a.mcpServers[r.PathValue("sid")]; !ok {
+		return http.StatusNotFound, nil
+	}
+	a.mcpServers[r.PathValue("sid")] = *in.Enabled
+	return http.StatusOK, s.agentMCPServers(a)
+}
+
+func (s *Server) removeAgentMCPServer(r *http.Request, _ []byte) (int, any) {
+	a, status := s.agent(r)
+	if a == nil {
+		return status, nil
+	}
+	if _, ok := a.mcpServers[r.PathValue("sid")]; !ok {
+		return http.StatusNotFound, nil
+	}
+	delete(a.mcpServers, r.PathValue("sid"))
+	return http.StatusOK, s.agentMCPServers(a)
 }
 
 func (s *Server) setAgentSkills(r *http.Request, body []byte) (int, any) {
@@ -442,7 +588,7 @@ func (s *Server) project(r *http.Request) (*project, int) {
 		return nil, http.StatusBadRequest
 	}
 	p, ok := s.projects[r.PathValue("id")]
-	if !ok || p.workspaceID != ws {
+	if !ok || p.workspaceID != ws || p.Visibility == "private" && !slices.Contains(p.members, s.caller(r)) {
 		return nil, http.StatusNotFound
 	}
 	return p, 0
@@ -453,11 +599,12 @@ func (s *Server) createProject(r *http.Request, body []byte) (int, any) {
 	if !ok {
 		return http.StatusBadRequest, nil
 	}
-	p := &project{workspaceID: ws, Project: multicaapi.Project{Status: "planned", Priority: "none"}}
+	p := &project{workspaceID: ws, Project: multicaapi.Project{Status: "planned", Priority: "none", Visibility: "workspace"}}
 	if json.Unmarshal(body, &p.Project) != nil || p.Title == "" {
 		return http.StatusBadRequest, nil
 	}
-	p.ID = s.id("project")
+	p.ID, p.creator = s.id("project"), s.caller(r)
+	p.keepAccess(s.caller(r))
 	s.projects[p.ID] = p
 	return http.StatusCreated, p.Project
 }
@@ -478,6 +625,7 @@ func (s *Server) updateProject(r *http.Request, body []byte) (int, any) {
 	if json.Unmarshal(body, &p.Project) != nil {
 		return http.StatusBadRequest, nil
 	}
+	p.keepAccess(s.caller(r))
 	return http.StatusOK, p.Project
 }
 
@@ -485,6 +633,11 @@ func (s *Server) deleteProject(r *http.Request, _ []byte) (int, any) {
 	p, status := s.project(r)
 	if p == nil {
 		return status, nil
+	}
+	if !s.manager(r, p.workspaceID) && p.creator != s.caller(r) {
+		return http.StatusForbidden, map[string]string{
+			"error": "project deletion is restricted to its creator, the creating agent's owner, and workspace owners or admins",
+		}
 	}
 	delete(s.projects, p.ID)
 	return http.StatusNoContent, nil
@@ -517,6 +670,21 @@ func (s *Server) Token(id string) (TokenRecord, bool) {
 		return TokenRecord{}, false
 	}
 	return *t, true
+}
+
+// AgentEnv returns a stored agent's environment variables.
+func (s *Server) AgentEnv(id string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.agents[id].env)
+}
+
+// AgentMCPServers returns whether each MCP server attached to an agent is
+// enabled, by server ID.
+func (s *Server) AgentMCPServers(id string) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.agents[id].mcpServers)
 }
 
 // Agent returns a stored agent.

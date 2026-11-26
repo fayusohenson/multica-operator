@@ -25,18 +25,6 @@ const (
 	WebhookProviderGitHub  WebhookProvider = "GitHub"
 )
 
-// AutopilotAssignee is the agent or squad an autopilot runs.
-// +kubebuilder:validation:XValidation:rule="has(self.agent) != has(self.squad)",message="exactly one of agent and squad must be set"
-type AutopilotAssignee struct {
-	// Agent is a MulticaAgent or an agent ID.
-	// +optional
-	Agent *MulticaRef `json:"agent,omitempty"`
-
-	// Squad is a MulticaSquad or a squad ID; its leader runs.
-	// +optional
-	Squad *MulticaRef `json:"squad,omitempty"`
-}
-
 // AutopilotTrigger starts an autopilot on a schedule or webhook.
 // +kubebuilder:validation:XValidation:rule="has(self.schedule) != has(self.webhook)",message="exactly one of schedule and webhook must be set"
 type AutopilotTrigger struct {
@@ -148,7 +136,7 @@ type MulticaAutopilotSpec struct {
 	Description string `json:"description,omitempty"`
 
 	// Assignee runs the autopilot. An agent needs a runtime.
-	Assignee AutopilotAssignee `json:"assignee"`
+	Assignee Assignee `json:"assignee"`
 
 	// ExecutionMode CreateIssue (default) files an issue per run; RunOnly
 	// runs without one.

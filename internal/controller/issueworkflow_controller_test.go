@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
+	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 )
 
 func workflow(name string) *v1alpha1.MulticaIssueWorkflow {
@@ -84,4 +85,31 @@ func TestIssueWorkflowNeedsStatusMapping(t *testing.T) {
 	e.mustReconcile(r, "delivery")
 	e.get("delivery", &wf)
 	wantReady(t, &wf, v1alpha1.ReasonInUse)
+}
+
+func TestIssueWorkflowFollowsRecreatedSquad(t *testing.T) {
+	wf := workflow("delivery")
+	wf.Spec.Steps = &[]v1alpha1.WorkflowStep{{Status: "qa", Handler: &v1alpha1.WorkflowHandler{Type: v1alpha1.WorkflowHandlerSquad, Name: "reviews"}}}
+	e := newEnv(t, wf, squadObj("reviews"), readyAgent("lead", "agent-lead"), readyWorkspace())
+	sr, wr := &SquadReconciler{e.base()}, &IssueWorkflowReconciler{e.base()}
+	e.mustReconcile(sr, "reviews")
+	e.mustReconcile(wr, "delivery")
+
+	// Archiving the squad out of band hands its steps to the leader.
+	var sq v1alpha1.MulticaSquad
+	e.get("reviews", &sq)
+	if err := e.api().ArchiveSquad(t.Context(), "ws-1", sq.Status.SquadID); err != nil {
+		t.Fatal(err)
+	}
+	e.get("delivery", wf)
+	if remote, _ := e.srv.IssueWorkflow(wf.Status.WorkflowID); remote.Steps[1].Handler.ID != "agent-lead" {
+		t.Fatalf("steps %+v", remote.Steps)
+	}
+
+	e.mustReconcile(sr, "reviews")
+	e.mustReconcile(wr, "delivery")
+	e.get("reviews", &sq)
+	if remote, _ := e.srv.IssueWorkflow(wf.Status.WorkflowID); remote.Steps[1].Handler != (multicaapi.WorkflowHandler{Type: "squad", ID: sq.Status.SquadID}) {
+		t.Fatalf("steps %+v, squad %s", remote.Steps, sq.Status.SquadID)
+	}
 }
