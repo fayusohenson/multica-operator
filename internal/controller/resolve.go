@@ -2,12 +2,9 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
@@ -17,12 +14,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/recorder"
 )
-
-const retryUnresolved = time.Minute
 
 type apiReconciler struct {
 	client.Client
@@ -31,23 +25,6 @@ type apiReconciler struct {
 	NewClient      func(multicaapi.Config) *multicaapi.Client
 	NewProvisioner func(databaseURL string) provision.Provisioner
 	Recorder       recorder.EventRecorder
-}
-
-// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-
-func newAPIReconciler(mgr ctrl.Manager) apiReconciler {
-	return apiReconciler{
-		Client:         mgr.GetClient(),
-		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
-		NewClient:      multicaapi.New,
-		NewProvisioner: newPostgres,
-		Recorder:       mgr.GetEventRecorder("multica-operator"),
-	}
-}
-
-func newPostgres(databaseURL string) provision.Provisioner {
-	return provision.Postgres{URL: databaseURL}
 }
 
 // server returns the named MulticaServer once it is ready.
@@ -65,30 +42,28 @@ func (r *apiReconciler) server(ctx context.Context, namespace, name string) (*v1
 	return &srv, nil
 }
 
-// accountAPI returns a client acting as a MulticaServiceAccount, and the
-// account's workspace ID.
-func (r *apiReconciler) accountAPI(ctx context.Context, namespace, name string) (*multicaapi.Client, string, error) {
-	sa, err := r.account(ctx, namespace, name)
+// api returns a client acting as the referenced server's admin token.
+func (r *apiReconciler) api(ctx context.Context, namespace string, ref v1alpha1.MulticaServerRef) (*multicaapi.Client, error) {
+	srv, err := r.server(ctx, namespace, ref.Name)
+	if err != nil {
+		return nil, err
+	}
+	token, err := adminToken(ctx, r.Client, srv)
+	if err != nil {
+		return nil, err
+	}
+	return r.NewClient(multicaapi.Config{BaseURL: srv.Status.ServiceURL, Token: token}), nil
+}
+
+// workspaceAPI returns a client acting as the server's admin token, and the
+// referenced workspace's ID.
+func (r *apiReconciler) workspaceAPI(ctx context.Context, namespace string, server v1alpha1.MulticaServerRef, ws v1alpha1.MulticaWorkspaceRef) (*multicaapi.Client, string, error) {
+	api, err := r.api(ctx, namespace, server)
 	if err != nil {
 		return nil, "", err
 	}
-	if sa.Status.WorkspaceID == "" || sa.Status.ControlTokenSecretRef == nil {
-		return nil, "", parked(v1alpha1.ReasonAccountUnresolved, retryUnresolved, "MulticaServiceAccount %q is not ready", name)
-	}
-	srv, err := r.server(ctx, namespace, sa.Spec.ServerRef.Name)
-	if err != nil {
-		return nil, "", err
-	}
-	ref := *sa.Status.ControlTokenSecretRef
-	token, err := secretKey(ctx, r.Client, namespace, ref, v1alpha1.SecretDataToken)
-	if errors.As(err, new(missingKeyError)) {
-		return nil, "", parked(v1alpha1.ReasonAccountUnresolved, retryUnresolved, "MulticaServiceAccount %q has no control token: %v", name, err)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	api := r.NewClient(multicaapi.Config{BaseURL: srv.Status.ServiceURL, Token: token})
-	return api, sa.Status.WorkspaceID, nil
+	wsID, err := r.workspaceID(ctx, namespace, ws)
+	return api, wsID, err
 }
 
 // actAs returns a client acting as account, or else as server's admin
@@ -96,15 +71,39 @@ func (r *apiReconciler) accountAPI(ctx context.Context, namespace, name string) 
 func (r *apiReconciler) actAs(ctx context.Context, namespace string, account *v1alpha1.MulticaAccountRef,
 	server *v1alpha1.MulticaServerRef, ws *v1alpha1.MulticaWorkspaceRef,
 ) (*multicaapi.Client, string, error) {
-	if account != nil {
-		return r.accountAPI(ctx, namespace, account.Name)
+	api, wsID, err := r.actor(ctx, namespace, account, server)
+	if err != nil || account != nil {
+		return api, wsID, err
 	}
-	api, err := r.api(ctx, namespace, *server)
+	wsID, err = r.workspaceID(ctx, namespace, *ws)
+	return api, wsID, err
+}
+
+// actor returns a client acting as account, and its workspace ID, or else
+// as server's admin token.
+func (r *apiReconciler) actor(ctx context.Context, namespace string, account *v1alpha1.MulticaAccountRef,
+	server *v1alpha1.MulticaServerRef,
+) (*multicaapi.Client, string, error) {
+	if account == nil {
+		api, err := r.api(ctx, namespace, *server)
+		return api, "", err
+	}
+	sa, err := r.account(ctx, namespace, account.Name)
 	if err != nil {
 		return nil, "", err
 	}
-	wsID, err := r.workspaceID(ctx, namespace, *ws)
-	return api, wsID, err
+	if sa.Status.WorkspaceID == "" || sa.Status.ControlTokenSecretRef == nil {
+		return nil, "", parked(v1alpha1.ReasonAccountUnresolved, retryUnresolved, "MulticaServiceAccount %q is not ready", account.Name)
+	}
+	srv, err := r.server(ctx, namespace, sa.Spec.ServerRef.Name)
+	if err != nil {
+		return nil, "", err
+	}
+	token, _, err := secretValue(ctx, r.Client, namespace, *sa.Status.ControlTokenSecretRef, v1alpha1.SecretDataToken, v1alpha1.ReasonAccountUnresolved)
+	if err != nil {
+		return nil, "", fmt.Errorf("control token of MulticaServiceAccount %q: %w", account.Name, err)
+	}
+	return r.NewClient(multicaapi.Config{BaseURL: srv.Status.ServiceURL, Token: token}), sa.Status.WorkspaceID, nil
 }
 
 // account returns the named MulticaServiceAccount once it has a user ID.
@@ -122,41 +121,29 @@ func (r *apiReconciler) account(ctx context.Context, namespace, name string) (*v
 	return &sa, nil
 }
 
-// missingKeyError reports a Secret or key that does not exist.
-type missingKeyError struct{ msg string }
-
-func (e missingKeyError) Error() string { return e.msg }
-
-// secretKey reads a Secret key, with def as the default key. A missing
-// Secret or key returns missingKeyError.
-func secretKey(ctx context.Context, c client.Reader, namespace string, ref v1alpha1.KeySelector, def string) (string, error) {
-	v, _, err := secretValue(ctx, c, namespace, ref, def)
-	return v, err
-}
-
-// secretValue is secretKey, also returning the Secret's resourceVersion.
-func secretValue(ctx context.Context, c client.Reader, namespace string, ref v1alpha1.KeySelector, def string) (string, string, error) {
+// secretValue reads a Secret key, with def as the default key, and the
+// Secret's resourceVersion. A missing Secret or key is parked with reason.
+func secretValue(ctx context.Context, c client.Reader, namespace string, ref v1alpha1.KeySelector, def, reason string) (string, string, error) {
 	var secret corev1.Secret
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", "", missingKeyError{fmt.Sprintf("Secret %q not found", ref.Name)}
+			return "", "", parked(reason, retryUnresolved, "Secret %q not found", ref.Name)
 		}
 		return "", "", err
 	}
 	v := secret.Data[ref.KeyOr(def)]
 	if len(v) == 0 {
-		return "", "", missingKeyError{fmt.Sprintf("Secret %q has no %q key", ref.Name, ref.KeyOr(def))}
+		return "", "", parked(reason, retryUnresolved, "Secret %q has no %q key", ref.Name, ref.KeyOr(def))
 	}
 	return string(v), secret.ResourceVersion, nil
 }
 
-// adminToken reads a server's admin token, reporting AdminTokenUnavailable.
 func adminToken(ctx context.Context, c client.Reader, srv *v1alpha1.MulticaServer) (string, error) {
-	token, err := secretKey(ctx, c, srv.Namespace, adminTokenRef(srv), v1alpha1.SecretDataToken)
-	if errors.As(err, new(missingKeyError)) {
-		return "", parked(v1alpha1.ReasonAdminTokenUnavailable, retryUnresolved, "admin token: %v", err)
+	token, _, err := secretValue(ctx, c, srv.Namespace, adminTokenRef(srv), v1alpha1.SecretDataToken, v1alpha1.ReasonAdminTokenUnavailable)
+	if err != nil {
+		return "", fmt.Errorf("admin token: %w", err)
 	}
-	return token, err
+	return token, nil
 }
 
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
@@ -202,33 +189,6 @@ func (r *apiReconciler) provisioner(ctx context.Context, namespace, server strin
 	return r.NewProvisioner(u), nil
 }
 
-// provisionError reports an unsupported database schema as a condition.
-func provisionError(err error) error {
-	if errors.Is(err, provision.ErrUnsupported) {
-		return parked(v1alpha1.ReasonProvisioningUnsupported, resync, "%v", err)
-	}
-	return err
-}
-
-// api returns a client acting as the referenced server's admin token.
-func (r *apiReconciler) api(ctx context.Context, namespace string, ref v1alpha1.MulticaServerRef) (*multicaapi.Client, error) {
-	srv, err := r.server(ctx, namespace, ref.Name)
-	if err != nil {
-		return nil, err
-	}
-	token, err := adminToken(ctx, r.Client, srv)
-	if err != nil {
-		return nil, err
-	}
-	return r.NewClient(multicaapi.Config{BaseURL: srv.Status.ServiceURL, Token: token}), nil
-}
-
-// foreign reports an existing object that owner does not control.
-func foreign(obj, owner client.Object) bool {
-	ref := metav1.GetControllerOf(obj)
-	return obj.GetResourceVersion() != "" && (ref == nil || ref.UID != owner.GetUID())
-}
-
 // remote is a custom resource that references can name.
 type remote interface {
 	client.Object
@@ -241,7 +201,7 @@ func (r *apiReconciler) refID(ctx context.Context, namespace string, ref v1alpha
 	if ref.ID != "" {
 		return ref.ID, nil
 	}
-	kind := reflect.TypeOf(obj).Elem().Name()
+	kind := kindOf(obj)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", parked(v1alpha1.ReasonReferenceUnavailable, retryUnresolved, "%s %q not found", kind, ref.Name)
@@ -254,9 +214,7 @@ func (r *apiReconciler) refID(ctx context.Context, namespace string, ref v1alpha
 	return "", parked(v1alpha1.ReasonReferenceUnresolved, retryUnresolved, "%s %q has no ID yet", kind, ref.Name)
 }
 
-// liveID returns obj's remote ID, reading past the cache if it has none. A
-// cache that missed an ID just recorded would otherwise create a second
-// remote object, which nothing catches for kinds without a unique key.
+// liveID returns obj's remote ID, reading past the cache if it has none.
 func (r *apiReconciler) liveID(ctx context.Context, obj remote) (string, error) {
 	if id := obj.RemoteID(); id != "" {
 		return id, nil
@@ -297,27 +255,29 @@ func (r *apiReconciler) assignee(ctx context.Context, namespace string, a v1alph
 	return "squad", id, err
 }
 
-func (r *apiReconciler) workspace(ctx context.Context, namespace, name string) (*v1alpha1.MulticaWorkspace, error) {
-	var ws v1alpha1.MulticaWorkspace
-	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &ws); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, parked(v1alpha1.ReasonWorkspaceUnavailable, retryUnresolved, "MulticaWorkspace %q not found", name)
-		}
-		return nil, err
-	}
-	if ws.Status.WorkspaceID == "" {
-		return nil, parked(v1alpha1.ReasonWorkspaceUnresolved, retryUnresolved, "MulticaWorkspace %q has no workspace ID yet", name)
-	}
-	return &ws, nil
-}
-
 func (r *apiReconciler) workspaceID(ctx context.Context, namespace string, ref v1alpha1.MulticaWorkspaceRef) (string, error) {
 	if ref.WorkspaceID != "" {
 		return ref.WorkspaceID, nil
 	}
-	ws, err := r.workspace(ctx, namespace, ref.Name)
-	if err != nil {
+	var ws v1alpha1.MulticaWorkspace
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &ws); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", parked(v1alpha1.ReasonWorkspaceUnavailable, retryUnresolved, "MulticaWorkspace %q not found", ref.Name)
+		}
 		return "", err
 	}
+	if ws.Status.WorkspaceID == "" {
+		return "", parked(v1alpha1.ReasonWorkspaceUnresolved, retryUnresolved, "MulticaWorkspace %q has no workspace ID yet", ref.Name)
+	}
 	return ws.Status.WorkspaceID, nil
+}
+
+// older reports whether a was created before b, breaking ties by name. Of
+// resources that claim the same remote object, the oldest manages it.
+func older(a, b metav1.Object) bool {
+	ta, tb := a.GetCreationTimestamp(), b.GetCreationTimestamp()
+	if !ta.Equal(&tb) {
+		return ta.Before(&tb)
+	}
+	return a.GetName() < b.GetName()
 }

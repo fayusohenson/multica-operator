@@ -2,12 +2,10 @@ package controller
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -15,11 +13,6 @@ const quickActionFinalizer = "multica-operator.dev/quickaction"
 
 // QuickActionReconciler reconciles a MulticaQuickAction.
 type QuickActionReconciler struct{ apiReconciler }
-
-// NewQuickActionReconciler returns a QuickActionReconciler.
-func NewQuickActionReconciler(mgr ctrl.Manager) *QuickActionReconciler {
-	return &QuickActionReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaquickactions,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaquickactions/status,verbs=get;patch
@@ -33,11 +26,7 @@ func (r *QuickActionReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 }
 
 func (r *QuickActionReconciler) apply(ctx context.Context, qa *v1alpha1.MulticaQuickAction) error {
-	api, err := r.api(ctx, qa.Namespace, qa.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, qa.Namespace, qa.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, qa.Namespace, qa.Spec.ServerRef, qa.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -55,29 +44,19 @@ func (r *QuickActionReconciler) apply(ctx context.Context, qa *v1alpha1.MulticaQ
 			return err
 		}
 	}
-
-	if qa.Status.QuickActionID, err = r.liveID(ctx, qa); err != nil {
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, qa, remoteOps[multicaapi.QuickAction]{
+		get: func(id string) (multicaapi.QuickAction, error) {
+			all, err := api.ListQuickActions(ctx, wsID)
+			return findByID(all, err, id)
+		},
+		create: func() (multicaapi.QuickAction, error) {
+			create := desired
+			create.Status = ""
+			return api.CreateQuickAction(ctx, wsID, create)
+		},
+	})
+	if err != nil {
 		return err
-	}
-	var got multicaapi.QuickAction
-	if id := qa.Status.QuickActionID; id != "" {
-		all, err := api.ListQuickActions(ctx, wsID)
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(all, func(a multicaapi.QuickAction) bool { return a.ID == id }); i >= 0 {
-			got = all[i]
-		} else {
-			qa.Status.QuickActionID = ""
-		}
-	}
-	if qa.Status.QuickActionID == "" {
-		create := desired
-		create.Status = ""
-		if got, err = api.CreateQuickAction(ctx, wsID, create); err != nil {
-			return err
-		}
-		qa.Status.QuickActionID = got.ID
 	}
 	return converge(desired, got, func() (multicaapi.QuickAction, error) { return api.UpdateQuickAction(ctx, wsID, got.ID, desired) })
 }
@@ -92,24 +71,17 @@ func (r *QuickActionReconciler) cleanup(ctx context.Context, qa *v1alpha1.Multic
 	}
 	wsID, id := qa.Status.WorkspaceID, qa.Status.QuickActionID
 	if qa.Spec.DeletionPolicy == v1alpha1.DeletionPolicyDelete {
-		err = api.DeleteQuickAction(ctx, wsID, id)
-	} else {
-		_, err = api.UpdateQuickAction(ctx, wsID, id, multicaapi.QuickActionRequest{Status: "archived"})
-		// Archiving revalidates the assignee, which fails once it is archived
-		// or no longer public; deleting does not.
-		if rejected(err) && !multicaapi.IsNotFound(err) {
-			err = api.DeleteQuickAction(ctx, wsID, id)
-			if rejected(err) && !multicaapi.IsNotFound(err) {
-				r.Recorder.Eventf(qa, nil, corev1.EventTypeWarning, "Orphaned", "Delete",
-					"Multica refused to archive or delete quick action %s, so it was left in place: %s", id, refusal(err))
-				return nil
-			}
+		return api.DeleteQuickAction(ctx, wsID, id)
+	}
+	_, err = api.UpdateQuickAction(ctx, wsID, id, multicaapi.QuickActionRequest{Status: "archived"})
+	// Archiving revalidates the assignee, which fails once it is archived or
+	// no longer public; deleting does not.
+	if multicaapi.IsRejected(err) && !multicaapi.IsNotFound(err) {
+		if err = api.DeleteQuickAction(ctx, wsID, id); multicaapi.IsRejected(err) && !multicaapi.IsNotFound(err) {
+			return orphaned(err)
 		}
 	}
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return err
 }
 
 // SetupWithManager registers the controller.

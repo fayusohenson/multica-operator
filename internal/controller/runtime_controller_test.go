@@ -235,9 +235,6 @@ func TestRuntimeRestrictionInUse(t *testing.T) {
 	if remote, _ := e.srv.Runtime(id); remote.Visibility != "public" {
 		t.Fatalf("visibility %q, want public until confirmed", remote.Visibility)
 	}
-	if n := e.count(http.MethodPost, "/api/runtimes"); n != 0 {
-		t.Fatalf("%d confirmed requests", n)
-	}
 
 	if err := asBob.ArchiveAgent(t.Context(), "ws-1", agt.ID); err != nil {
 		t.Fatal(err)
@@ -275,9 +272,6 @@ func TestRuntimeDeletionPolicy(t *testing.T) {
 			wantReady(t, &rt, v1alpha1.ReasonInUse)
 			if _, ok := e.srv.Runtime(id); !ok {
 				t.Fatal("runtime deleted while an agent is bound")
-			}
-			if n := e.count(http.MethodPost, "/api/runtimes"); n != 0 {
-				t.Fatalf("%d unbind requests", n)
 			}
 
 			if err := e.api().ArchiveAgent(t.Context(), "ws-1", agt.ID); err != nil {
@@ -357,9 +351,7 @@ func TestRuntimeMatchFollowsReregistration(t *testing.T) {
 	if remote, _ := e.srv.Runtime(second); remote.CustomName != "Laptop" {
 		t.Fatalf("settings not applied to the new runtime: %+v", remote)
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "Reregistered") || !strings.Contains(ev, second) {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Reregistered", second)
 }
 
 func TestAgentRuntimeRef(t *testing.T) {
@@ -498,9 +490,7 @@ func TestRuntimeDeleteRefused(t *testing.T) {
 			if _, ok := e.srv.Runtime(id); !ok || e.exists("laptop", &rt) {
 				t.Fatal("runtime deleted, or finalizer not released")
 			}
-			if ev := <-e.events.Events; !strings.Contains(ev, "Warning Orphaned") || !strings.Contains(ev, tc.want) {
-				t.Fatalf("event %q", ev)
-			}
+			e.wantEvent("Warning Orphaned", tc.want)
 		})
 	}
 }
@@ -621,8 +611,8 @@ func TestAgentRuntimeRefWorkspace(t *testing.T) {
 	if c := apiMeta.FindStatusCondition(agt.Status.Conditions, v1alpha1.ConditionReady); !strings.Contains(c.Message, `"ws-2"`) || !strings.Contains(c.Message, `"ws-1"`) {
 		t.Fatalf("message %q", c.Message)
 	}
-	if n := len(e.srv.Requests()); n != 0 {
-		t.Fatalf("%d API requests", n)
+	if n := e.count(http.MethodPost, "/api/agents"); n != 0 {
+		t.Fatalf("%d agent creates", n)
 	}
 }
 

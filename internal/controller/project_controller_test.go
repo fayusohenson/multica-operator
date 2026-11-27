@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
@@ -231,9 +230,7 @@ func TestProjectDeleteForbidden(t *testing.T) {
 	if _, ok := e.srv.Project(remote.ID); !ok || e.exists("q4", &prj) {
 		t.Fatal("project deleted, or finalizer not released")
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "Warning Orphaned") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Warning Orphaned")
 }
 
 // The branch hint Multica keeps on a repository survives updating it.

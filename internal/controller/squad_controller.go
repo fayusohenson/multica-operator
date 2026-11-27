@@ -13,11 +13,6 @@ const squadFinalizer = "multica-operator.dev/squad"
 // SquadReconciler reconciles a MulticaSquad.
 type SquadReconciler struct{ apiReconciler }
 
-// NewSquadReconciler returns a SquadReconciler.
-func NewSquadReconciler(mgr ctrl.Manager) *SquadReconciler {
-	return &SquadReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicasquads,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicasquads/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicasquads/finalizers,verbs=update
@@ -30,11 +25,7 @@ func (r *SquadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 func (r *SquadReconciler) apply(ctx context.Context, sq *v1alpha1.MulticaSquad) error {
-	api, err := r.api(ctx, sq.Namespace, sq.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, sq.Namespace, sq.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, sq.Namespace, sq.Spec.ServerRef, sq.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -48,24 +39,12 @@ func (r *SquadReconciler) apply(ctx context.Context, sq *v1alpha1.MulticaSquad) 
 		return err
 	}
 	desired := multicaapi.SquadRequest{Name: sq.Spec.Name, Description: sq.Spec.Description, Instructions: sq.Spec.Instructions, LeaderID: leader}
-
-	if sq.Status.SquadID, err = r.liveID(ctx, sq); err != nil {
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, sq, remoteOps[multicaapi.Squad]{
+		get:    func(id string) (multicaapi.Squad, error) { return getSquad(ctx, api, wsID, id) },
+		create: func() (multicaapi.Squad, error) { return api.CreateSquad(ctx, wsID, desired) },
+	})
+	if err != nil {
 		return err
-	}
-	var got multicaapi.Squad
-	if sq.Status.SquadID != "" {
-		got, err = api.GetSquad(ctx, wsID, sq.Status.SquadID)
-		if multicaapi.IsNotFound(err) || err == nil && got.ArchivedAt != nil {
-			sq.Status.SquadID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if sq.Status.SquadID == "" {
-		if got, err = api.CreateSquad(ctx, wsID, desired); err != nil {
-			return err
-		}
-		sq.Status.SquadID = got.ID
 	}
 	if err := converge(desired, got, func() (multicaapi.Squad, error) { return api.UpdateSquad(ctx, wsID, got.ID, desired) }); err != nil {
 		return err
@@ -125,6 +104,16 @@ func (r *SquadReconciler) members(ctx context.Context, sq *v1alpha1.MulticaSquad
 	return out, nil
 }
 
+// getSquad reads a squad; an archived one, which cannot be restored, is
+// gone.
+func getSquad(ctx context.Context, api *multicaapi.Client, wsID, id string) (multicaapi.Squad, error) {
+	got, err := api.GetSquad(ctx, wsID, id)
+	if err == nil && got.ArchivedAt != nil {
+		return got, errGone
+	}
+	return got, err
+}
+
 func (r *SquadReconciler) cleanup(ctx context.Context, sq *v1alpha1.MulticaSquad) error {
 	if sq.Spec.DeletionPolicy == v1alpha1.DeletionPolicyOrphan || sq.Status.SquadID == "" {
 		return nil
@@ -133,10 +122,7 @@ func (r *SquadReconciler) cleanup(ctx context.Context, sq *v1alpha1.MulticaSquad
 	if err != nil {
 		return err
 	}
-	got, err := api.GetSquad(ctx, sq.Status.WorkspaceID, sq.Status.SquadID)
-	if multicaapi.IsNotFound(err) || err == nil && got.ArchivedAt != nil {
-		return nil
-	} else if err != nil {
+	if _, err := getSquad(ctx, api, sq.Status.WorkspaceID, sq.Status.SquadID); err != nil {
 		return err
 	}
 	return api.ArchiveSquad(ctx, sq.Status.WorkspaceID, sq.Status.SquadID)

@@ -2,11 +2,7 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -38,11 +34,6 @@ const (
 // ServerReconciler renders a MulticaServer into Deployments, Services, and
 // PersistentVolumeClaims, or checks the connection to an external one.
 type ServerReconciler struct{ apiReconciler }
-
-// NewServerReconciler returns a ServerReconciler.
-func NewServerReconciler(mgr ctrl.Manager) *ServerReconciler {
-	return &ServerReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaservers,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaservers/status,verbs=get;patch
@@ -194,28 +185,13 @@ func (r *ServerReconciler) bootstrap(ctx context.Context, srv *v1alpha1.MulticaS
 	}
 	userID, err := p.EnsureUser(ctx, email, name)
 	if err != nil {
-		return provisionError(err)
+		return err
 	}
 	srv.Status.AdminUserID = userID
 	if err := p.RevokeTokens(ctx, userID); err != nil {
-		return provisionError(err)
-	}
-	t, err := p.CreateToken(ctx, userID, "multica-operator", 0)
-	if err != nil {
-		return provisionError(err)
-	}
-	admin.Labels = map[string]string{"app.kubernetes.io/managed-by": "multica-operator"}
-	admin.Annotations = map[string]string{v1alpha1.TokenIDAnnotation: t.ID}
-	applyTemplate(&admin.ObjectMeta, srv.Spec.AdminTokenSecretTemplate)
-	admin.Data = map[string][]byte{ref.KeyOr(v1alpha1.SecretDataToken): []byte(t.Value)}
-	if err := controllerutil.SetControllerReference(srv, admin, r.Scheme); err != nil {
 		return err
 	}
-	if err := r.Create(ctx, admin); err != nil {
-		_ = p.RevokeToken(ctx, t.ID)
-		return err
-	}
-	return nil
+	return r.mintSecret(ctx, srv, admin, srv.Spec.AdminTokenSecretTemplate, ref.KeyOr(v1alpha1.SecretDataToken), p, userID, "multica-operator")
 }
 
 // stampAdmin keeps the template on an admin Secret the operator created.
@@ -223,12 +199,7 @@ func (r *ServerReconciler) stampAdmin(ctx context.Context, srv *v1alpha1.Multica
 	if foreign(admin, srv) {
 		return nil
 	}
-	labels, annotations := maps.Clone(admin.Labels), maps.Clone(admin.Annotations)
-	applyTemplate(&admin.ObjectMeta, srv.Spec.AdminTokenSecretTemplate)
-	if maps.Equal(labels, admin.Labels) && maps.Equal(annotations, admin.Annotations) {
-		return nil
-	}
-	return r.Update(ctx, admin)
+	return r.writeOwned(ctx, srv, admin, srv.Spec.AdminTokenSecretTemplate, v1alpha1.ReasonSecretConflict, func() {})
 }
 
 func available(d *appsv1.Deployment) bool {
@@ -364,12 +335,6 @@ func databaseURL(srv *v1alpha1.MulticaServer, env map[string]string) (string, er
 	return u.String(), nil
 }
 
-func hashOf(data ...any) string {
-	b, _ := json.Marshal(data)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
-}
-
 func componentName(srv *v1alpha1.MulticaServer, component string) string {
 	if component == "backend" {
 		return srv.Name
@@ -379,10 +344,10 @@ func componentName(srv *v1alpha1.MulticaServer, component string) string {
 
 func componentLabels(srv *v1alpha1.MulticaServer, component string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":       "multica",
-		"app.kubernetes.io/instance":   srv.Name,
-		"app.kubernetes.io/component":  component,
-		"app.kubernetes.io/managed-by": "multica-operator",
+		"app.kubernetes.io/name":      "multica",
+		"app.kubernetes.io/instance":  srv.Name,
+		"app.kubernetes.io/component": component,
+		managedByLabel:                managedByValue,
 	}
 }
 

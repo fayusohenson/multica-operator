@@ -230,9 +230,7 @@ func TestTokenDeletionWithoutServer(t *testing.T) {
 	if e.exists("ci", &v1alpha1.MulticaToken{}) {
 		t.Fatal("finalizer not released")
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "Orphaned") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Orphaned")
 }
 
 // Declared annotations and labels are stamped on the token Secret, e.g. for

@@ -143,9 +143,7 @@ func TestQuickActionArchiveRefused(t *testing.T) {
 	if remote, ok := e.srv.QuickAction(qa.Status.QuickActionID); !ok || remote.Status != "active" || e.exists("triage", &qa) {
 		t.Fatal("quick action changed, or finalizer not released")
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "Warning Orphaned") || !strings.Contains(ev, "HTTP 403") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Warning Orphaned", "HTTP 403")
 }
 
 func TestQuickActionRejected(t *testing.T) {

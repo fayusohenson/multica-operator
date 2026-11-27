@@ -137,7 +137,7 @@ func (s *Server) createProjectResource(r *http.Request, body []byte) (int, any) 
 		return status, nil
 	}
 	var in multicaapi.ProjectResourceRequest
-	if json.Unmarshal(body, &in) != nil || in.ResourceType != "github_repo" {
+	if json.Unmarshal(body, &in) != nil || in.ResourceType != multicaapi.ResourceTypeGitHubRepo {
 		return http.StatusBadRequest, nil
 	}
 	ref, ok := normalizeRepoRef(in.ResourceRef)

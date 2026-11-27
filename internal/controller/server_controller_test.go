@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
@@ -118,7 +119,7 @@ func TestServerRendersPostgresUploadsAndWeb(t *testing.T) {
 	if len(svc.Spec.Ports) != 2 || svc.Spec.Ports[1].Name != "metrics" || svc.Spec.Ports[1].Port != 9090 {
 		t.Fatalf("backend ports %+v", svc.Spec.Ports)
 	}
-	if got := len(e.events.Events); got != 2 {
+	if got := strings.Count(strings.Join(e.drainEvents(), "\n"), "ClaimCreated"); got != 2 {
 		t.Fatalf("%d claim events, want 2", got)
 	}
 

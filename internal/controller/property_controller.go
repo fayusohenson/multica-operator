@@ -14,11 +14,6 @@ const propertyFinalizer = "multica-operator.dev/property"
 // PropertyReconciler reconciles a MulticaProperty.
 type PropertyReconciler struct{ apiReconciler }
 
-// NewPropertyReconciler returns a PropertyReconciler.
-func NewPropertyReconciler(mgr ctrl.Manager) *PropertyReconciler {
-	return &PropertyReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaproperties,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaproperties/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaproperties/finalizers,verbs=update
@@ -30,11 +25,7 @@ func (r *PropertyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 func (r *PropertyReconciler) apply(ctx context.Context, p *v1alpha1.MulticaProperty) error {
-	api, err := r.api(ctx, p.Namespace, p.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, p.Namespace, p.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, p.Namespace, p.Spec.ServerRef, p.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -45,31 +36,22 @@ func (r *PropertyReconciler) apply(ctx context.Context, p *v1alpha1.MulticaPrope
 		Icon:        strings.TrimSpace(p.Spec.Icon),
 		Archived:    new(false),
 	}
-
-	var got multicaapi.Property
-	if p.Status.PropertyID != "" {
-		got, err = api.GetProperty(ctx, wsID, p.Status.PropertyID)
-		if multicaapi.IsNotFound(err) {
-			p.Status.PropertyID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if p.Status.PropertyID == "" {
-		create := desired
-		create.Type, create.Archived = wire(p.Spec.Type), nil
-		create.Config = propertyConfig(p.Spec.Options, nil)
-		got, err = api.CreateProperty(ctx, wsID, create)
-		adopted := multicaapi.IsConflict(err)
-		if adopted {
-			got, err = adoptByName(p.Spec.AdoptionPolicy, "property", desired.Name,
-				func() ([]multicaapi.Property, error) { return api.ListProperties(ctx, wsID) },
-				func(p multicaapi.Property) string { return p.Name })
-		}
-		if err != nil {
-			return err
-		}
-		p.Status.PropertyID, p.Status.Adopted = got.ID, adopted
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, p, remoteOps[multicaapi.Property]{
+		get: func(id string) (multicaapi.Property, error) { return api.GetProperty(ctx, wsID, id) },
+		create: func() (multicaapi.Property, error) {
+			create := desired
+			create.Type, create.Archived = wire(p.Spec.Type), nil
+			create.Config = propertyConfig(p.Spec.Options, nil)
+			return api.CreateProperty(ctx, wsID, create)
+		},
+		adopt: &adoption[multicaapi.Property]{
+			policy: p.Spec.AdoptionPolicy, adopted: &p.Status.Adopted, kind: "property", key: desired.Name,
+			list:  func() ([]multicaapi.Property, error) { return api.ListProperties(ctx, wsID) },
+			keyOf: func(o multicaapi.Property) string { return o.Name }, caseInsensitive: true,
+		},
+	})
+	if err != nil {
+		return err
 	}
 	if cfg := propertyConfig(p.Spec.Options, got.Config.Options); cfg != nil && !sameOptions(cfg.Options, got.Config.Options) {
 		desired.Config = cfg
@@ -127,10 +109,7 @@ func (r *PropertyReconciler) cleanup(ctx context.Context, p *v1alpha1.MulticaPro
 		return err
 	}
 	_, err = api.UpdateProperty(ctx, p.Status.WorkspaceID, p.Status.PropertyID, multicaapi.PropertyRequest{Archived: new(true)})
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return err
 }
 
 // SetupWithManager registers the controller.

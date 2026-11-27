@@ -68,7 +68,6 @@ func TestAutopilotCreatesTriggers(t *testing.T) {
 		t.Fatalf("%d signing secret writes, want 1", n)
 	}
 
-	// Disabling one trigger and dropping the other.
 	ap.Spec.Triggers = &[]v1alpha1.AutopilotTrigger{{Name: "nightly", Enabled: new(false), Schedule: &v1alpha1.ScheduleTrigger{Cron: "0 3 * * *"}}}
 	e.update(&ap)
 	e.mustReconcile(r, "triage")

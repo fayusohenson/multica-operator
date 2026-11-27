@@ -3,12 +3,10 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"slices"
+	"fmt"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -19,11 +17,6 @@ const (
 
 // MCPServerReconciler reconciles a MulticaMCPServer.
 type MCPServerReconciler struct{ apiReconciler }
-
-// NewMCPServerReconciler returns an MCPServerReconciler.
-func NewMCPServerReconciler(mgr ctrl.Manager) *MCPServerReconciler {
-	return &MCPServerReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicamcpservers,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicamcpservers/status,verbs=get;patch
@@ -36,11 +29,7 @@ func (r *MCPServerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *MCPServerReconciler) apply(ctx context.Context, srv *v1alpha1.MulticaMCPServer) error {
-	api, err := r.api(ctx, srv.Namespace, srv.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, srv.Namespace, srv.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, srv.Namespace, srv.Spec.ServerRef, srv.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -49,41 +38,35 @@ func (r *MCPServerReconciler) apply(ctx context.Context, srv *v1alpha1.MulticaMC
 	if err != nil {
 		return err
 	}
+	desired := multicaapi.MCPServerRequest{Name: srv.Spec.Name}
 	list := func() ([]multicaapi.MCPServer, error) { return api.ListMCPServers(ctx, wsID) }
-
-	if srv.Status.MCPServerID, err = r.liveID(ctx, srv); err != nil {
+	got, created, err := ensureRemote(ctx, &r.apiReconciler, srv, remoteOps[multicaapi.MCPServer]{
+		get: func(id string) (multicaapi.MCPServer, error) {
+			servers, err := list()
+			return findByID(servers, err, id)
+		},
+		create: func() (multicaapi.MCPServer, error) {
+			create := desired
+			create.Config = config
+			return api.CreateMCPServer(ctx, wsID, create)
+		},
+		adopt: &adoption[multicaapi.MCPServer]{
+			policy: srv.Spec.AdoptionPolicy, adopted: &srv.Status.Adopted, kind: "MCP server", key: srv.Spec.Name, list: list,
+			keyOf: func(o multicaapi.MCPServer) string { return o.Name }, caseInsensitive: true,
+		},
+	})
+	if err != nil {
 		return err
 	}
-	var got multicaapi.MCPServer
-	if id := srv.Status.MCPServerID; id != "" {
-		servers, err := list()
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(servers, func(s multicaapi.MCPServer) bool { return s.ID == id }); i >= 0 {
-			got = servers[i]
-		} else {
-			srv.Status.MCPServerID = ""
+	hash := hashOf(got.ID, fingerprint)
+	if created {
+		// A created server holds the config; an adopted one may not.
+		srv.Status.ConfigHash = ""
+		if !srv.Status.Adopted {
+			srv.Status.ConfigHash = hash
 		}
 	}
-	desired := multicaapi.MCPServerRequest{Name: srv.Spec.Name}
-	if srv.Status.MCPServerID == "" {
-		create := desired
-		create.Config = config
-		got, err = api.CreateMCPServer(ctx, wsID, create)
-		adopted := multicaapi.IsConflict(err)
-		if adopted {
-			got, err = adoptByName(srv.Spec.AdoptionPolicy, "MCP server", srv.Spec.Name, list, func(s multicaapi.MCPServer) string { return s.Name })
-		}
-		if err != nil {
-			return err
-		}
-		srv.Status.MCPServerID, srv.Status.Adopted, srv.Status.ConfigHash = got.ID, adopted, ""
-		if !adopted {
-			srv.Status.ConfigHash = hashOf(got.ID, fingerprint)
-		}
-	}
-	if hash := hashOf(got.ID, fingerprint); hash != srv.Status.ConfigHash {
+	if hash != srv.Status.ConfigHash {
 		update := desired
 		update.Config = config
 		if got, err = api.UpdateMCPServer(ctx, wsID, got.ID, update); err != nil {
@@ -101,12 +84,9 @@ func (r *MCPServerReconciler) config(ctx context.Context, srv *v1alpha1.MulticaM
 	if from == nil {
 		return srv.Spec.Config.Raw, hashOf(srv.Spec.Config), nil
 	}
-	value, rv, err := secretValue(ctx, r.Client, srv.Namespace, from.SecretKeyRef, defaultMCPConfigKey)
-	if errors.As(err, new(missingKeyError)) {
-		return nil, "", parked(v1alpha1.ReasonSecretUnavailable, retryUnresolved, "config: %v", err)
-	}
+	value, rv, err := secretValue(ctx, r.Client, srv.Namespace, from.SecretKeyRef, defaultMCPConfigKey, v1alpha1.ReasonSecretUnavailable)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("config: %w", err)
 	}
 	// Never echo the value, which holds credentials.
 	var entry map[string]json.RawMessage
@@ -125,16 +105,7 @@ func (r *MCPServerReconciler) cleanup(ctx context.Context, srv *v1alpha1.Multica
 	if err != nil {
 		return err
 	}
-	err = api.DeleteMCPServer(ctx, srv.Status.WorkspaceID, srv.Status.MCPServerID)
-	if multicaapi.IsForbidden(err) {
-		r.Recorder.Eventf(srv, nil, corev1.EventTypeWarning, "Orphaned", "Delete",
-			"the admin account may not delete MCP server %s, so it was left in place", srv.Status.MCPServerID)
-		return nil
-	}
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteMCPServer(ctx, srv.Status.WorkspaceID, srv.Status.MCPServerID)
 }
 
 // SetupWithManager registers the controller.

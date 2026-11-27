@@ -69,7 +69,7 @@ func TestSquadRecreatedWhenArchivedRemotely(t *testing.T) {
 	}
 	e.mustReconcile(r, "reviews")
 	e.get("reviews", &sq)
-	if sq.Status.SquadID == old {
+	if remote, _, ok := e.srv.Squad(sq.Status.SquadID); sq.Status.SquadID == old || !ok || remote.ArchivedAt != nil {
 		t.Fatal("archived squad not recreated")
 	}
 }

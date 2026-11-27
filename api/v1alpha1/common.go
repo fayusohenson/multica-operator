@@ -343,3 +343,60 @@ func (o *MulticaMCPServer) RemoteID() string { return o.Status.MCPServerID }
 
 // RemoteID returns the runtime ID.
 func (o *MulticaRuntime) RemoteID() string { return o.Status.RuntimeID }
+
+// RemoteID returns the label ID.
+func (o *MulticaLabel) RemoteID() string { return o.Status.LabelID }
+
+// RemoteID returns the property ID.
+func (o *MulticaProperty) RemoteID() string { return o.Status.PropertyID }
+
+// RemoteID returns the workspace ID.
+func (o *MulticaWorkspace) RemoteID() string { return o.Status.WorkspaceID }
+
+// SetRemoteID records the agent ID.
+func (o *MulticaAgent) SetRemoteID(id string) { o.Status.AgentID = id }
+
+// SetRemoteID records the project ID.
+func (o *MulticaProject) SetRemoteID(id string) { o.Status.ProjectID = id }
+
+// SetRemoteID records the skill ID.
+func (o *MulticaSkill) SetRemoteID(id string) { o.Status.SkillID = id }
+
+// SetRemoteID records the squad ID.
+func (o *MulticaSquad) SetRemoteID(id string) { o.Status.SquadID = id }
+
+// SetRemoteID records the autopilot ID.
+func (o *MulticaAutopilot) SetRemoteID(id string) { o.Status.AutopilotID = id }
+
+// SetRemoteID records the quick action ID.
+func (o *MulticaQuickAction) SetRemoteID(id string) { o.Status.QuickActionID = id }
+
+// SetRemoteID records the workflow ID.
+func (o *MulticaIssueWorkflow) SetRemoteID(id string) { o.Status.WorkflowID = id }
+
+// SetRemoteID records the MCP server ID.
+func (o *MulticaMCPServer) SetRemoteID(id string) { o.Status.MCPServerID = id }
+
+// SetRemoteID records the label ID.
+func (o *MulticaLabel) SetRemoteID(id string) { o.Status.LabelID = id }
+
+// SetRemoteID records the property ID.
+func (o *MulticaProperty) SetRemoteID(id string) { o.Status.PropertyID = id }
+
+// SetRemoteID records the workspace ID.
+func (o *MulticaWorkspace) SetRemoteID(id string) { o.Status.WorkspaceID = id }
+
+// AccountUser returns the MulticaServiceAccount the agent acts as, if any.
+func (o *MulticaAgent) AccountUser() *MulticaAccountRef { return o.Spec.AccountRef }
+
+// AccountUser returns the MulticaServiceAccount the token is for, if any.
+func (o *MulticaToken) AccountUser() *MulticaAccountRef { return o.Spec.AccountRef }
+
+// AccountUser returns the MulticaServiceAccount the runtime is managed as, if any.
+func (o *MulticaRuntime) AccountUser() *MulticaAccountRef { return o.Spec.AccountRef }
+
+// RemoteID returns the status ID.
+func (o *MulticaIssueStatus) RemoteID() string { return o.Status.StatusID }
+
+// SetRemoteID records the status ID.
+func (o *MulticaIssueStatus) SetRemoteID(id string) { o.Status.StatusID = id }

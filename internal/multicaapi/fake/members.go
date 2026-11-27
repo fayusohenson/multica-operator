@@ -76,7 +76,7 @@ func normalizeRole(role string) (string, bool) {
 		return "member", true
 	}
 	role = strings.TrimSpace(role)
-	return role, role == "owner" || role == "admin" || role == "member"
+	return role, role == multicaapi.RoleOwner || role == "admin" || role == "member"
 }
 
 func (s *Server) createInvitation(r *http.Request, body []byte) (int, any) {
@@ -87,7 +87,7 @@ func (s *Server) createInvitation(r *http.Request, body []byte) (int, any) {
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	role, ok := normalizeRole(in.Role)
-	if email == "" || !ok || role == "owner" {
+	if email == "" || !ok || role == multicaapi.RoleOwner {
 		return http.StatusBadRequest, nil
 	}
 	userID, known := s.users[email]
@@ -122,7 +122,7 @@ func (s *Server) createInvitation(r *http.Request, body []byte) (int, any) {
 
 func (inv *invitation) json() multicaapi.Invitation {
 	out := inv.Invitation
-	out.ExpiresAt = inv.expiresAt.Format(time.RFC3339)
+	out.ExpiresAt = &inv.expiresAt
 	return out
 }
 
@@ -161,7 +161,7 @@ func (s *Server) updateMember(r *http.Request, body []byte) (int, any) {
 	if !ok {
 		return http.StatusBadRequest, nil
 	}
-	if m.role == "owner" || role == "owner" {
+	if m.role == multicaapi.RoleOwner || role == multicaapi.RoleOwner {
 		return http.StatusForbidden, nil
 	}
 	m.role = role
@@ -174,7 +174,7 @@ func (s *Server) deleteMember(r *http.Request, _ []byte) (int, any) {
 	if m == nil {
 		return http.StatusNotFound, nil
 	}
-	if m.role == "owner" {
+	if m.role == multicaapi.RoleOwner {
 		return http.StatusForbidden, nil
 	}
 	delete(s.members, [2]string{ws, userID})
@@ -244,7 +244,7 @@ func (s *Server) role(r *http.Request, ws string) string {
 // manager reports a caller who is a workspace owner or admin.
 func (s *Server) manager(r *http.Request, ws string) bool {
 	role := s.role(r, ws)
-	return role == "owner" || role == "admin"
+	return role == multicaapi.RoleOwner || role == "admin"
 }
 
 var insufficientPermissions = map[string]string{"error": "insufficient permissions"}

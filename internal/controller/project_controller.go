@@ -3,26 +3,18 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-const (
-	projectFinalizer = "multica-operator.dev/project"
-	githubRepo       = "github_repo"
-)
+const projectFinalizer = "multica-operator.dev/project"
 
 // ProjectReconciler reconciles a MulticaProject.
 type ProjectReconciler struct{ apiReconciler }
-
-// NewProjectReconciler returns a ProjectReconciler.
-func NewProjectReconciler(mgr ctrl.Manager) *ProjectReconciler {
-	return &ProjectReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaprojects,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaprojects/status,verbs=get;patch
@@ -35,11 +27,7 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 func (r *ProjectReconciler) apply(ctx context.Context, prj *v1alpha1.MulticaProject) error {
-	api, err := r.api(ctx, prj.Namespace, prj.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, prj.Namespace, prj.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, prj.Namespace, prj.Spec.ServerRef, prj.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -59,36 +47,14 @@ func (r *ProjectReconciler) apply(ctx context.Context, prj *v1alpha1.MulticaProj
 		desired.LeadType, desired.LeadID = wire(l.Type), l.ID
 	}
 
-	if prj.Status.ProjectID, err = r.liveID(ctx, prj); err != nil {
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, prj, remoteOps[multicaapi.Project]{
+		get: func(id string) (multicaapi.Project, error) {
+			return getProject(ctx, api, wsID, id, prj.Spec.Visibility == v1alpha1.ProjectVisibilityPrivate)
+		},
+		create: func() (multicaapi.Project, error) { return api.CreateProject(ctx, wsID, desired) },
+	})
+	if err != nil {
 		return err
-	}
-	var got multicaapi.Project
-	if id := prj.Status.ProjectID; id != "" {
-		got, err = api.GetProject(ctx, wsID, id)
-		// A private project hides from an account removed from it; a
-		// workspace owner can rejoin.
-		if multicaapi.IsNotFound(err) && prj.Spec.Visibility == v1alpha1.ProjectVisibilityPrivate {
-			switch jerr := api.JoinProject(ctx, wsID, id); {
-			case jerr == nil:
-				got, err = api.GetProject(ctx, wsID, id)
-			case !rejected(jerr):
-				return jerr
-			case !multicaapi.IsNotFound(jerr):
-				return parked(v1alpha1.ReasonConflict, retryUnresolved,
-					"the admin account was removed from private project %s and cannot rejoin it: %v", id, jerr)
-			}
-		}
-		if multicaapi.IsNotFound(err) {
-			prj.Status.ProjectID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if prj.Status.ProjectID == "" {
-		if got, err = api.CreateProject(ctx, wsID, desired); err != nil {
-			return err
-		}
-		prj.Status.ProjectID = got.ID
 	}
 	err = converge(desired, got, func() (multicaapi.Project, error) { return api.UpdateProject(ctx, wsID, got.ID, desired) })
 	if prj.Spec.Members != nil {
@@ -118,6 +84,25 @@ func (r *ProjectReconciler) apply(ctx context.Context, prj *v1alpha1.MulticaProj
 		}
 	}
 	return err
+}
+
+// getProject reads the project. A private project hides from an account
+// removed from it; a workspace owner can rejoin.
+func getProject(ctx context.Context, api *multicaapi.Client, wsID, id string, private bool) (multicaapi.Project, error) {
+	got, err := api.GetProject(ctx, wsID, id)
+	if !multicaapi.IsNotFound(err) || !private {
+		return got, err
+	}
+	switch jerr := api.JoinProject(ctx, wsID, id); {
+	case jerr == nil:
+		return api.GetProject(ctx, wsID, id)
+	case !multicaapi.IsRejected(jerr):
+		return got, jerr
+	case !multicaapi.IsNotFound(jerr):
+		return got, parked(v1alpha1.ReasonConflict, retryUnresolved,
+			"the admin account was removed from private project %s and cannot rejoin it: %v", id, jerr)
+	}
+	return got, err
 }
 
 // applyMembers makes the project's members spec.members, keeping the
@@ -182,11 +167,13 @@ func applyRepositories(ctx context.Context, api *multicaapi.Client, wsID, id str
 	byURL := map[string]multicaapi.ProjectResource{}
 	refs := map[string]multicaapi.GitRepoRef{}
 	for _, res := range got {
-		if res.ResourceType != githubRepo {
+		if res.ResourceType != multicaapi.ResourceTypeGitHubRepo {
 			continue
 		}
 		var ref multicaapi.GitRepoRef
-		_ = json.Unmarshal(res.ResourceRef, &ref)
+		if err := json.Unmarshal(res.ResourceRef, &ref); err != nil {
+			return fmt.Errorf("project resource %s has an invalid GitHub repository ref: %w", res.ID, err)
+		}
 		_, dup := byURL[ref.URL]
 		if dup || !slices.ContainsFunc(repos, func(r v1alpha1.ProjectRepository) bool { return r.URL == ref.URL }) {
 			if err := api.DeleteProjectResource(ctx, wsID, id, res.ID); err != nil && !multicaapi.IsNotFound(err) {
@@ -207,7 +194,7 @@ func applyRepositories(ctx context.Context, api *multicaapi.Client, wsID, id str
 		cur, ok := byURL[repo.URL]
 		switch {
 		case !ok:
-			req.ResourceType = githubRepo
+			req.ResourceType = multicaapi.ResourceTypeGitHubRepo
 			_, err = api.CreateProjectResource(ctx, wsID, id, req)
 		case refs[repo.URL] != ref || cur.Label != repo.Label || cur.Position != req.Position:
 			_, err = api.UpdateProjectResource(ctx, wsID, id, cur.ID, req)
@@ -227,16 +214,7 @@ func (r *ProjectReconciler) cleanup(ctx context.Context, prj *v1alpha1.MulticaPr
 	if err != nil {
 		return err
 	}
-	err = api.DeleteProject(ctx, prj.Status.WorkspaceID, prj.Status.ProjectID)
-	if multicaapi.IsForbidden(err) {
-		r.Recorder.Eventf(prj, nil, corev1.EventTypeWarning, "Orphaned", "Delete",
-			"the admin account may not delete project %s, so it was left in place", prj.Status.ProjectID)
-		return nil
-	}
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteProject(ctx, prj.Status.WorkspaceID, prj.Status.ProjectID)
 }
 
 // SetupWithManager registers the controller.

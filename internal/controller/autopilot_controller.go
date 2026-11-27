@@ -3,19 +3,16 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const autopilotFinalizer = "multica-operator.dev/autopilot"
@@ -30,11 +27,6 @@ const (
 // AutopilotReconciler reconciles a MulticaAutopilot.
 type AutopilotReconciler struct{ apiReconciler }
 
-// NewAutopilotReconciler returns an AutopilotReconciler.
-func NewAutopilotReconciler(mgr ctrl.Manager) *AutopilotReconciler {
-	return &AutopilotReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaautopilots,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaautopilots/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaautopilots/finalizers,verbs=update
@@ -48,11 +40,7 @@ func (r *AutopilotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *AutopilotReconciler) apply(ctx context.Context, ap *v1alpha1.MulticaAutopilot) error {
-	api, err := r.api(ctx, ap.Namespace, ap.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, ap.Namespace, ap.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, ap.Namespace, ap.Spec.ServerRef, ap.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -61,25 +49,20 @@ func (r *AutopilotReconciler) apply(ctx context.Context, ap *v1alpha1.MulticaAut
 	if err != nil {
 		return err
 	}
-
-	if ap.Status.AutopilotID, err = r.liveID(ctx, ap); err != nil {
-		return err
-	}
-	var got multicaapi.Autopilot
 	var triggers []multicaapi.AutopilotTrigger
-	if ap.Status.AutopilotID != "" {
-		got, triggers, err = api.GetAutopilot(ctx, wsID, ap.Status.AutopilotID)
-		if multicaapi.IsNotFound(err) || err == nil && got.Status == "archived" {
-			ap.Status.AutopilotID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if ap.Status.AutopilotID == "" {
-		if got, err = api.CreateAutopilot(ctx, wsID, desired); err != nil {
-			return err
-		}
-		ap.Status.AutopilotID, triggers = got.ID, nil
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, ap, remoteOps[multicaapi.Autopilot]{
+		get: func(id string) (multicaapi.Autopilot, error) {
+			got, ts, err := api.GetAutopilot(ctx, wsID, id)
+			if err == nil && got.Status == "archived" {
+				return got, errGone
+			}
+			triggers = ts
+			return got, err
+		},
+		create: func() (multicaapi.Autopilot, error) { return api.CreateAutopilot(ctx, wsID, desired) },
+	})
+	if err != nil {
+		return err
 	}
 
 	update := func() (multicaapi.Autopilot, error) { return api.UpdateAutopilot(ctx, wsID, got.ID, desired) }
@@ -232,11 +215,9 @@ func triggerRequest(t v1alpha1.AutopilotTrigger) multicaapi.AutopilotTriggerRequ
 // secret.
 func (r *AutopilotReconciler) applyWebhook(ctx context.Context, api *multicaapi.Client, ap *v1alpha1.MulticaAutopilot, w *v1alpha1.WebhookTrigger, t multicaapi.AutopilotTrigger) error {
 	if ref := w.SigningSecretRef; ref != nil {
-		value, err := secretKey(ctx, r.Client, ap.Namespace, *ref, defaultSigningSecretKey)
-		if errors.As(err, new(missingKeyError)) {
-			return parked(v1alpha1.ReasonSecretUnavailable, retryUnresolved, "signing secret: %v", err)
-		} else if err != nil {
-			return err
+		value, _, err := secretValue(ctx, r.Client, ap.Namespace, *ref, defaultSigningSecretKey, v1alpha1.ReasonSecretUnavailable)
+		if err != nil {
+			return fmt.Errorf("signing secret: %w", err)
 		}
 		value = strings.TrimSpace(value)
 		// shortcut: the server only reveals the last 4 characters, so a new
@@ -259,13 +240,7 @@ func (r *AutopilotReconciler) applyWebhook(ctx context.Context, api *multicaapi.
 		}
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: w.SecretName, Namespace: ap.Namespace}}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	if foreign(secret, ap) {
-		return parked(v1alpha1.ReasonSecretConflict, retryUnresolved, "Secret %q already exists and is not owned by this MulticaAutopilot", secret.Name)
-	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+	return r.writeOwned(ctx, ap, secret, w.SecretTemplate, v1alpha1.ReasonSecretConflict, func() {
 		secret.Data = map[string][]byte{
 			v1alpha1.SecretDataToken: []byte(t.WebhookToken),
 			secretDataPath:           []byte(t.WebhookPath),
@@ -273,11 +248,7 @@ func (r *AutopilotReconciler) applyWebhook(ctx context.Context, api *multicaapi.
 		if url != "" {
 			secret.Data[secretDataURL] = []byte(url)
 		}
-		applyTemplate(&secret.ObjectMeta, w.SecretTemplate)
-		metav1.SetMetaDataLabel(&secret.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
-		return controllerutil.SetControllerReference(ap, secret, r.Scheme)
 	})
-	return err
 }
 
 func (r *AutopilotReconciler) cleanup(ctx context.Context, ap *v1alpha1.MulticaAutopilot) error {
@@ -288,10 +259,7 @@ func (r *AutopilotReconciler) cleanup(ctx context.Context, ap *v1alpha1.MulticaA
 	if err != nil {
 		return err
 	}
-	if err := api.ArchiveAutopilot(ctx, ap.Status.WorkspaceID, ap.Status.AutopilotID); !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.ArchiveAutopilot(ctx, ap.Status.WorkspaceID, ap.Status.AutopilotID)
 }
 
 // SetupWithManager registers the controller.

@@ -12,15 +12,8 @@ import (
 
 const issueWorkflowFinalizer = "multica-operator.dev/issueworkflow"
 
-const codeStatusMappingRequired = "workflow_status_mapping_required"
-
 // IssueWorkflowReconciler reconciles a MulticaIssueWorkflow.
 type IssueWorkflowReconciler struct{ apiReconciler }
-
-// NewIssueWorkflowReconciler returns an IssueWorkflowReconciler.
-func NewIssueWorkflowReconciler(mgr ctrl.Manager) *IssueWorkflowReconciler {
-	return &IssueWorkflowReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaissueworkflows,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaissueworkflows/status,verbs=get;patch
@@ -33,11 +26,7 @@ func (r *IssueWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 }
 
 func (r *IssueWorkflowReconciler) apply(ctx context.Context, wf *v1alpha1.MulticaIssueWorkflow) error {
-	api, err := r.api(ctx, wf.Namespace, wf.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, wf.Namespace, wf.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, wf.Namespace, wf.Spec.ServerRef, wf.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -51,28 +40,17 @@ func (r *IssueWorkflowReconciler) apply(ctx context.Context, wf *v1alpha1.Multic
 		}
 		desired.Steps = &steps
 	}
-
-	var got multicaapi.IssueWorkflow
-	if wf.Status.WorkflowID != "" {
-		got, err = api.GetIssueWorkflow(ctx, wsID, wf.Status.WorkflowID)
-		if multicaapi.IsNotFound(err) {
-			wf.Status.WorkflowID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if wf.Status.WorkflowID == "" {
-		got, err = api.CreateIssueWorkflow(ctx, wsID, desired)
-		adopted := multicaapi.IsConflict(err)
-		if adopted {
-			got, err = adoptByName(wf.Spec.AdoptionPolicy, "workflow", desired.Name,
-				func() ([]multicaapi.IssueWorkflow, error) { return api.ListIssueWorkflows(ctx, wsID) },
-				func(w multicaapi.IssueWorkflow) string { return w.Name })
-		}
-		if err != nil {
-			return err
-		}
-		wf.Status.WorkflowID, wf.Status.Adopted = got.ID, adopted
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, wf, remoteOps[multicaapi.IssueWorkflow]{
+		get:    func(id string) (multicaapi.IssueWorkflow, error) { return api.GetIssueWorkflow(ctx, wsID, id) },
+		create: func() (multicaapi.IssueWorkflow, error) { return api.CreateIssueWorkflow(ctx, wsID, desired) },
+		adopt: &adoption[multicaapi.IssueWorkflow]{
+			policy: wf.Spec.AdoptionPolicy, adopted: &wf.Status.Adopted, kind: "workflow", key: desired.Name,
+			list:  func() ([]multicaapi.IssueWorkflow, error) { return api.ListIssueWorkflows(ctx, wsID) },
+			keyOf: func(o multicaapi.IssueWorkflow) string { return o.Name }, caseInsensitive: true,
+		},
+	})
+	if err != nil {
+		return err
 	}
 	err = converge(desired, got, func() (multicaapi.IssueWorkflow, error) {
 		req := desired
@@ -84,7 +62,7 @@ func (r *IssueWorkflowReconciler) apply(ctx context.Context, wf *v1alpha1.Multic
 
 // mappingRequired reports a change that would strand issues as a condition.
 func mappingRequired(err error) error {
-	if multicaapi.HasCode(err, codeStatusMappingRequired) {
+	if multicaapi.HasCode(err, multicaapi.CodeStatusMappingRequired) {
 		return parked(v1alpha1.ReasonStatusMappingRequired, resync, "%v; set the MulticaIssueWorkflow's statusMapping to move them", err)
 	}
 	return err
@@ -162,10 +140,7 @@ func (r *IssueWorkflowReconciler) cleanup(ctx context.Context, wf *v1alpha1.Mult
 	if multicaapi.IsConflict(err) {
 		return parked(v1alpha1.ReasonInUse, retryUnresolved, "%v", err)
 	}
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return err
 }
 
 // SetupWithManager registers the controller.

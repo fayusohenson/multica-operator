@@ -2,19 +2,17 @@ package controller
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -25,11 +23,6 @@ const agentFinalizer = "multica-operator.dev/agent"
 
 // AgentReconciler reconciles a MulticaAgent.
 type AgentReconciler struct{ apiReconciler }
-
-// NewAgentReconciler returns an AgentReconciler.
-func NewAgentReconciler(mgr ctrl.Manager) *AgentReconciler {
-	return &AgentReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaagents,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaagents/status,verbs=get;patch
@@ -42,13 +35,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return reconcileObject(ctx, r.Client, r.Recorder, req, &v1alpha1.MulticaAgent{}, agentFinalizer, r.apply, r.cleanup)
 }
 
-// target returns the client and workspace the agent is managed with.
-func (r *AgentReconciler) target(ctx context.Context, agt *v1alpha1.MulticaAgent) (*multicaapi.Client, string, error) {
-	return r.actAs(ctx, agt.Namespace, agt.Spec.AccountRef, agt.Spec.ServerRef, agt.Spec.WorkspaceRef)
-}
-
 func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent) error {
-	api, wsID, err := r.target(ctx, agt)
+	api, wsID, err := r.actAs(ctx, agt.Namespace, agt.Spec.AccountRef, agt.Spec.ServerRef, agt.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -92,25 +80,24 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 		return err
 	}
 
-	var got multicaapi.Agent
-	if agt.Status.AgentID != "" {
-		got, err = api.GetAgent(ctx, wsID, agt.Status.AgentID)
-		if multicaapi.IsNotFound(err) {
-			agt.Status.AgentID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if agt.Status.AgentID == "" {
-		create := desired
-		if skills != nil {
-			create.SkillIDs = *skills
-		}
-		var adopted bool
-		if got, adopted, err = createAgent(ctx, api, wsID, create, agt.Spec.AdoptionPolicy); err != nil {
-			return err
-		}
-		agt.Status.AgentID, agt.Status.Adopted = got.ID, adopted
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, agt, remoteOps[multicaapi.Agent]{
+		get: func(id string) (multicaapi.Agent, error) { return api.GetAgent(ctx, wsID, id) },
+		create: func() (multicaapi.Agent, error) {
+			create := desired
+			if skills != nil {
+				create.SkillIDs = *skills
+			}
+			return api.CreateAgent(ctx, wsID, create)
+		},
+		adopt: &adoption[multicaapi.Agent]{
+			policy: agt.Spec.AdoptionPolicy, adopted: &agt.Status.Adopted, kind: "agent", key: desired.Name,
+			list:   func() ([]multicaapi.Agent, error) { return api.ListAgents(ctx, wsID) },
+			keyOf:  func(o multicaapi.Agent) string { return o.Name },
+			hidden: "is held by an archived agent; restore or rename it",
+		},
+	})
+	if err != nil {
+		return err
 	}
 
 	if err := r.publishID(ctx, agt); err != nil {
@@ -154,12 +141,9 @@ func (r *AgentReconciler) env(ctx context.Context, agt *v1alpha1.MulticaAgent) (
 			env[v.Name] = v.Value
 			continue
 		}
-		val, rv, err := secretValue(ctx, r.Client, agt.Namespace, v.ValueFrom.SecretKeyRef, v.Name)
-		if errors.As(err, new(missingKeyError)) {
-			return nil, "", parked(v1alpha1.ReasonSecretUnavailable, retryUnresolved, "env %s: %v", v.Name, err)
-		}
+		val, rv, err := secretValue(ctx, r.Client, agt.Namespace, v.ValueFrom.SecretKeyRef, v.Name, v1alpha1.ReasonSecretUnavailable)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("env %s: %w", v.Name, err)
 		}
 		env[v.Name], secrets[v.ValueFrom.SecretKeyRef.Name] = val, rv
 	}
@@ -200,44 +184,9 @@ func (r *AgentReconciler) publishID(ctx context.Context, agt *v1alpha1.MulticaAg
 		return nil
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: agt.Namespace}}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	if foreign(cm, agt) {
-		return parked(v1alpha1.ReasonConfigMapConflict, retryUnresolved, "ConfigMap %q already exists and is not owned by this MulticaAgent", cm.Name)
-	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+	return r.writeOwned(ctx, agt, cm, ref.Template, v1alpha1.ReasonConfigMapConflict, func() {
 		cm.Data = map[string]string{v1alpha1.AgentIDKey: agt.Status.AgentID}
-		applyTemplate(&cm.ObjectMeta, ref.Template)
-		metav1.SetMetaDataLabel(&cm.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
-		return controllerutil.SetControllerReference(agt, cm, r.Scheme)
 	})
-	return err
-}
-
-// createAgent creates the agent, or with policy Adopt returns the
-// unarchived agent holding its name, reporting whether it adopted one.
-func createAgent(ctx context.Context, api *multicaapi.Client, wsID string, req multicaapi.AgentRequest, policy v1alpha1.AdoptionPolicy) (multicaapi.Agent, bool, error) {
-	created, err := api.CreateAgent(ctx, wsID, req)
-	if !multicaapi.IsConflict(err) {
-		return created, false, err
-	}
-	list, err := api.ListAgents(ctx, wsID)
-	if err != nil {
-		return multicaapi.Agent{}, false, err
-	}
-	for _, a := range list {
-		if a.Name != req.Name {
-			continue
-		}
-		if policy != v1alpha1.AdoptionPolicyAdopt {
-			return multicaapi.Agent{}, false, parked(v1alpha1.ReasonConflict, retryUnresolved,
-				"agent %q exists and was not created by this resource; set adoptionPolicy: Adopt to manage it", req.Name)
-		}
-		return a, true, nil
-	}
-	return multicaapi.Agent{}, false, parked(v1alpha1.ReasonConflict, retryUnresolved,
-		"agent name %q is held by an archived agent; restore or rename it", req.Name)
 }
 
 func skillIDs(a multicaapi.Agent) []string {
@@ -253,15 +202,15 @@ func (r *AgentReconciler) cleanup(ctx context.Context, agt *v1alpha1.MulticaAgen
 	if agt.Spec.DeletionPolicy == v1alpha1.DeletionPolicyOrphan || agt.Status.AgentID == "" {
 		return nil
 	}
-	api, _, err := r.target(ctx, agt)
+	api, _, err := r.actor(ctx, agt.Namespace, agt.Spec.AccountRef, agt.Spec.ServerRef)
 	if err != nil {
 		return err
 	}
-	err = api.ArchiveAgent(ctx, agt.Status.WorkspaceID, agt.Status.AgentID)
-	if multicaapi.IsNotFound(err) || multicaapi.IsConflict(err) {
-		return nil
+	// An archived agent returns HTTP 409.
+	if err := api.ArchiveAgent(ctx, agt.Status.WorkspaceID, agt.Status.AgentID); !multicaapi.IsConflict(err) {
+		return err
 	}
-	return err
+	return nil
 }
 
 // runtimeRef returns the runtime ID of the named MulticaRuntime once it has

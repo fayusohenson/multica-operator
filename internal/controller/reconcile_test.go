@@ -67,6 +67,27 @@ func TestConflictKeepsCondition(t *testing.T) {
 	wantReady(t, ws, v1alpha1.ReasonReady)
 }
 
+func TestAdoptionPrefersExactKey(t *testing.T) {
+	type obj struct{ id, name string }
+	items := []obj{{"folded", "BUG"}, {"exact", "bug"}}
+	for _, tc := range []struct {
+		key             string
+		caseInsensitive bool
+		want            string
+	}{{"bug", true, "exact"}, {"Bug", true, "folded"}, {"Bug", false, ""}} {
+		var adopted bool
+		a := adoption[obj]{
+			policy: v1alpha1.AdoptionPolicyAdopt, adopted: &adopted, kind: "label", key: tc.key,
+			list:  func() ([]obj, error) { return items, nil },
+			keyOf: func(o obj) string { return o.name }, caseInsensitive: tc.caseInsensitive,
+		}
+		got, err := a.find()
+		if got.id != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("key %q, caseInsensitive %v: got %q, %v; want %q", tc.key, tc.caseInsensitive, got.id, err, tc.want)
+		}
+	}
+}
+
 func TestStaleCacheDoesNotCreateTwice(t *testing.T) {
 	for _, tc := range []struct {
 		kind, path string
@@ -85,9 +106,24 @@ func TestStaleCacheDoesNotCreateTwice(t *testing.T) {
 			qa.Spec.Assignee = nil
 			return []client.Object{qa}
 		}, func(b apiReconciler) reconcile.Reconciler { return &QuickActionReconciler{b} }},
-		// Its create would be refused as a name conflict instead.
+		// The rest have a unique key, so a second create would be refused and
+		// the resource would report Conflict on its own object.
 		{"MCP server", "/api/workspaces/ws-1/mcp-servers", func() []client.Object { return []client.Object{mcpServerObj("x")} },
 			func(b apiReconciler) reconcile.Reconciler { return &MCPServerReconciler{b} }},
+		{"agent", "/api/agents", func() []client.Object { return []client.Object{agent("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &AgentReconciler{b} }},
+		{"workspace", "/api/workspaces", func() []client.Object { return []client.Object{workspace("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &WorkspaceReconciler{b} }},
+		{"label", "/api/labels", func() []client.Object { return []client.Object{label("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &LabelReconciler{b} }},
+		{"skill", "/api/skills", func() []client.Object { return []client.Object{skill("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &SkillReconciler{b} }},
+		{"property", "/api/properties", func() []client.Object { return []client.Object{property("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &PropertyReconciler{b} }},
+		{"workflow", "/api/issue-workflows", func() []client.Object { return []client.Object{workflow("x"), readyAgent("lead", "agent-lead")} },
+			func(b apiReconciler) reconcile.Reconciler { return &IssueWorkflowReconciler{b} }},
+		{"issue status", "/api/issue-statuses", func() []client.Object { return []client.Object{issueStatus("x")} },
+			func(b apiReconciler) reconcile.Reconciler { return &IssueStatusReconciler{b} }},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			e := newEnv(t, append(tc.objs(), readyWorkspace())...)
@@ -98,6 +134,11 @@ func TestStaleCacheDoesNotCreateTwice(t *testing.T) {
 			base := e.base()
 			base.Client = newEnv(t, append(tc.objs(), readyWorkspace())...).c
 			e.mustReconcile(tc.reconciler(base), "x")
+			obj := tc.objs()[0].(object)
+			if err := base.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Fatal(err)
+			}
+			wantReady(t, obj, v1alpha1.ReasonReady)
 			creates := 0
 			for _, req := range e.srv.Requests() {
 				if req.Method == http.MethodPost && req.Path == tc.path {

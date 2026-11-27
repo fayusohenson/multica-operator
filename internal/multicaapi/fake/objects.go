@@ -740,7 +740,7 @@ func (s *Server) getWorkflow(r *http.Request, _ []byte) (int, any) {
 func (s *Server) stranded(steps []multicaapi.WorkflowStep, mapping map[string]string) (int, any) {
 	for key := range s.inUse {
 		if !slices.ContainsFunc(steps, func(st multicaapi.WorkflowStep) bool { return st.StatusKey == key }) && mapping[key] == "" {
-			return http.StatusConflict, map[string]string{"error": "choose a destination status for the issues on \"" + key + "\"", "code": "workflow_status_mapping_required"}
+			return http.StatusConflict, map[string]string{"error": "choose a destination status for the issues on \"" + key + "\"", "code": multicaapi.CodeStatusMappingRequired}
 		}
 	}
 	for key := range mapping {

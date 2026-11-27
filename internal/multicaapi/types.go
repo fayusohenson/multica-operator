@@ -198,14 +198,14 @@ type MemberRequest struct {
 	Role string `json:"role"`
 }
 
-// Invitation is an invitation to a workspace. ExpiresAt is RFC 3339.
+// Invitation is an invitation to a workspace.
 type Invitation struct {
-	ID           string `json:"id"`
-	WorkspaceID  string `json:"workspace_id"`
-	InviteeEmail string `json:"invitee_email"`
-	Role         string `json:"role"`
-	Status       string `json:"status"`
-	ExpiresAt    string `json:"expires_at"`
+	ID           string     `json:"id"`
+	WorkspaceID  string     `json:"workspace_id"`
+	InviteeEmail string     `json:"invitee_email"`
+	Role         string     `json:"role"`
+	Status       string     `json:"status"`
+	ExpiresAt    *time.Time `json:"expires_at"`
 }
 
 // InvitationRequest invites an email address to a workspace.
@@ -469,18 +469,18 @@ type QuickActionRequest struct {
 // Runtime is an agent runtime a daemon or cloud bridge registered. ProfileID
 // is set for an instance of a custom runtime profile.
 type Runtime struct {
-	ID                 string   `json:"id"`
-	DaemonID           string   `json:"daemon_id"`
-	Name               string   `json:"name"`
-	CustomName         string   `json:"custom_name"`
-	Provider           string   `json:"provider"`
-	ProfileID          string   `json:"profile_id"`
-	Status             string   `json:"status"`
-	OwnerID            string   `json:"owner_id"`
-	Visibility         string   `json:"visibility"`
-	SharedWith         []string `json:"shared_with"`
-	MaxConcurrentTasks *int32   `json:"max_concurrent_tasks"`
-	LastSeenAt         *string  `json:"last_seen_at"`
+	ID                 string     `json:"id"`
+	DaemonID           string     `json:"daemon_id"`
+	Name               string     `json:"name"`
+	CustomName         string     `json:"custom_name"`
+	Provider           string     `json:"provider"`
+	ProfileID          string     `json:"profile_id"`
+	Status             string     `json:"status"`
+	OwnerID            string     `json:"owner_id"`
+	Visibility         string     `json:"visibility"`
+	SharedWith         []string   `json:"shared_with"`
+	MaxConcurrentTasks *int32     `json:"max_concurrent_tasks"`
+	LastSeenAt         *time.Time `json:"last_seen_at"`
 }
 
 // RuntimeRequest updates a runtime. Setting Visibility also resets
@@ -491,3 +491,56 @@ type RuntimeRequest struct {
 	CustomName         *string   `json:"custom_name,omitempty"`
 	MaxConcurrentTasks *int32    `json:"max_concurrent_tasks,omitempty"`
 }
+
+// Error codes the server returns with some refusals.
+const (
+	CodeStatusMappingRequired                   = "workflow_status_mapping_required"
+	CodeRuntimeHasNonownerDependents            = "runtime_has_nonowner_dependents"
+	CodeRuntimeAccessRevocationBusy             = "runtime_access_revocation_busy"
+	CodeRuntimeHasActiveAgents                  = "runtime_has_active_agents"
+	CodeRuntimeDeleteNotDrained                 = "runtime_delete_not_drained"
+	CodeRuntimeProfileInstanceDeleteUnsupported = "runtime_profile_instance_delete_unsupported"
+	CodeRuntimeManagedByConnection              = "runtime_managed_by_connection"
+)
+
+// RoleOwner is the workspace role of its owner, which only an owner may change.
+const RoleOwner = "owner"
+
+// ResourceTypeGitHubRepo is the project resource type of a GitHub repository.
+const ResourceTypeGitHubRepo = "github_repo"
+
+// GetID returns the workspace's ID.
+func (o Workspace) GetID() string { return o.ID }
+
+// GetID returns the agent's ID.
+func (o Agent) GetID() string { return o.ID }
+
+// GetID returns the project's ID.
+func (o Project) GetID() string { return o.ID }
+
+// GetID returns the skill's ID.
+func (o Skill) GetID() string { return o.ID }
+
+// GetID returns the squad's ID.
+func (o Squad) GetID() string { return o.ID }
+
+// GetID returns the label's ID.
+func (o Label) GetID() string { return o.ID }
+
+// GetID returns the property's ID.
+func (o Property) GetID() string { return o.ID }
+
+// GetID returns the autopilot's ID.
+func (o Autopilot) GetID() string { return o.ID }
+
+// GetID returns the workflow's ID.
+func (o IssueWorkflow) GetID() string { return o.ID }
+
+// GetID returns the MCP server's ID.
+func (o MCPServer) GetID() string { return o.ID }
+
+// GetID returns the quick action's ID.
+func (o QuickAction) GetID() string { return o.ID }
+
+// GetID returns the issue status's ID.
+func (o IssueStatus) GetID() string { return o.ID }

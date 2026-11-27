@@ -2,7 +2,6 @@ package controller
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
@@ -160,7 +159,5 @@ func TestMCPServerDeleteForbidden(t *testing.T) {
 	if _, _, ok := e.srv.MCPServer(srv.Status.MCPServerID); !ok || e.exists("github", &srv) {
 		t.Fatal("MCP server deleted, or finalizer not released")
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "Warning Orphaned") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Warning Orphaned")
 }

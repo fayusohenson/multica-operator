@@ -14,11 +14,6 @@ const labelFinalizer = "multica-operator.dev/label"
 // LabelReconciler reconciles a MulticaLabel.
 type LabelReconciler struct{ apiReconciler }
 
-// NewLabelReconciler returns a LabelReconciler.
-func NewLabelReconciler(mgr ctrl.Manager) *LabelReconciler {
-	return &LabelReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicalabels,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicalabels/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicalabels/finalizers,verbs=update
@@ -29,11 +24,7 @@ func (r *LabelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 func (r *LabelReconciler) apply(ctx context.Context, l *v1alpha1.MulticaLabel) error {
-	api, err := r.api(ctx, l.Namespace, l.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, l.Namespace, l.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, l.Namespace, l.Spec.ServerRef, l.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -44,28 +35,17 @@ func (r *LabelReconciler) apply(ctx context.Context, l *v1alpha1.MulticaLabel) e
 		Description:  strings.TrimSpace(l.Spec.Description),
 		Color:        l.Spec.Color,
 	}
-
-	var got multicaapi.Label
-	if l.Status.LabelID != "" {
-		got, err = api.GetLabel(ctx, wsID, l.Status.LabelID)
-		if multicaapi.IsNotFound(err) {
-			l.Status.LabelID = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if l.Status.LabelID == "" {
-		got, err = api.CreateLabel(ctx, wsID, desired)
-		adopted := multicaapi.IsConflict(err)
-		if adopted {
-			got, err = adoptByName(l.Spec.AdoptionPolicy, "label", desired.Name,
-				func() ([]multicaapi.Label, error) { return api.ListLabels(ctx, wsID, desired.ResourceType) },
-				func(l multicaapi.Label) string { return l.Name })
-		}
-		if err != nil {
-			return err
-		}
-		l.Status.LabelID, l.Status.Adopted = got.ID, adopted
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, l, remoteOps[multicaapi.Label]{
+		get:    func(id string) (multicaapi.Label, error) { return api.GetLabel(ctx, wsID, id) },
+		create: func() (multicaapi.Label, error) { return api.CreateLabel(ctx, wsID, desired) },
+		adopt: &adoption[multicaapi.Label]{
+			policy: l.Spec.AdoptionPolicy, adopted: &l.Status.Adopted, kind: "label", key: desired.Name,
+			list:  func() ([]multicaapi.Label, error) { return api.ListLabels(ctx, wsID, desired.ResourceType) },
+			keyOf: func(o multicaapi.Label) string { return o.Name }, caseInsensitive: true,
+		},
+	})
+	if err != nil {
+		return err
 	}
 	return converge(desired, got, func() (multicaapi.Label, error) { return api.UpdateLabel(ctx, wsID, got.ID, desired) })
 }
@@ -78,10 +58,7 @@ func (r *LabelReconciler) cleanup(ctx context.Context, l *v1alpha1.MulticaLabel)
 	if err != nil {
 		return err
 	}
-	if err := api.DeleteLabel(ctx, l.Status.WorkspaceID, l.Status.LabelID); !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteLabel(ctx, l.Status.WorkspaceID, l.Status.LabelID)
 }
 
 // SetupWithManager registers the controller.

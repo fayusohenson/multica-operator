@@ -154,7 +154,7 @@ func TestMemberLifecycle(t *testing.T) {
 		t.Fatal("inviting an owner must fail")
 	}
 	inv, err := c.CreateInvitation(ctx, "ws-1", multicaapi.InvitationRequest{Email: " Ada@Example.com", Role: "admin"})
-	if err != nil || inv.InviteeEmail != "ada@example.com" || inv.Status != "pending" || inv.ExpiresAt == "" {
+	if err != nil || inv.InviteeEmail != "ada@example.com" || inv.Status != "pending" || inv.ExpiresAt == nil {
 		t.Fatalf("invite: %+v %v", inv, err)
 	}
 	if _, err := c.CreateInvitation(ctx, "ws-1", multicaapi.InvitationRequest{Email: "ada@example.com"}); !multicaapi.IsConflict(err) {
@@ -220,6 +220,9 @@ func TestRequestBodiesUseServerKeys(t *testing.T) {
 		{"title", "description", "status", "priority", "icon", "lead_type", "lead_id", "start_date", "due_date"},
 		{"email", "role"},
 		{"role"},
+	}
+	if got := len(srv.Requests()); got != len(want) {
+		t.Fatalf("%d requests, want %d", got, len(want))
 	}
 	for i, r := range srv.Requests() {
 		for _, k := range want[i] {

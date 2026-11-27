@@ -734,7 +734,7 @@ func (s *Server) setMember(workspaceID, userID, role string) *member {
 		m = &member{id: s.id("member")}
 		s.members[[2]string{workspaceID, userID}] = m
 	}
-	if m.role != "owner" {
+	if m.role != multicaapi.RoleOwner {
 		m.role = role
 	}
 	return m
@@ -744,7 +744,7 @@ func (s *Server) setMember(workspaceID, userID, role string) *member {
 func (s *Server) RemoveMember(_ context.Context, workspaceID, userID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m, ok := s.members[[2]string{workspaceID, userID}]; ok && m.role != "owner" {
+	if m, ok := s.members[[2]string{workspaceID, userID}]; ok && m.role != multicaapi.RoleOwner {
 		delete(s.members, [2]string{workspaceID, userID})
 	}
 	return nil

@@ -7,7 +7,6 @@ import (
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -15,11 +14,6 @@ const workspaceFinalizer = "multica-operator.dev/workspace"
 
 // WorkspaceReconciler reconciles a MulticaWorkspace.
 type WorkspaceReconciler struct{ apiReconciler }
-
-// NewWorkspaceReconciler returns a WorkspaceReconciler.
-func NewWorkspaceReconciler(mgr ctrl.Manager) *WorkspaceReconciler {
-	return &WorkspaceReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaworkspaces,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaworkspaces/status,verbs=get;patch
@@ -56,21 +50,26 @@ func (r *WorkspaceReconciler) apply(ctx context.Context, ws *v1alpha1.MulticaWor
 		desired.Repos = &out
 	}
 
-	var got multicaapi.Workspace
-	if ws.Status.WorkspaceID != "" {
-		got, err = api.GetWorkspace(ctx, ws.Status.WorkspaceID)
-		if multicaapi.IsNotFound(err) {
-			ws.Status.WorkspaceID = ""
-		} else if err != nil {
-			return err
-		}
+	slug := ws.Spec.Slug
+	if slug == "" {
+		slug = ws.Name
 	}
-	if ws.Status.WorkspaceID == "" {
-		var adopted bool
-		if got, adopted, err = r.create(ctx, api, ws, desired); err != nil {
-			return err
-		}
-		ws.Status.WorkspaceID, ws.Status.Adopted = got.ID, adopted
+	got, _, err := ensureRemote(ctx, &r.apiReconciler, ws, remoteOps[multicaapi.Workspace]{
+		get: func(id string) (multicaapi.Workspace, error) { return api.GetWorkspace(ctx, id) },
+		create: func() (multicaapi.Workspace, error) {
+			create := desired
+			create.Slug = slug
+			return api.CreateWorkspace(ctx, create)
+		},
+		adopt: &adoption[multicaapi.Workspace]{
+			policy: ws.Spec.AdoptionPolicy, adopted: &ws.Status.Adopted, kind: "workspace", key: slug,
+			list:   func() ([]multicaapi.Workspace, error) { return api.ListWorkspaces(ctx) },
+			keyOf:  func(o multicaapi.Workspace) string { return o.Slug },
+			hidden: "is taken by a workspace the admin account cannot access",
+		},
+	})
+	if err != nil {
+		return err
 	}
 	ws.Status.Slug = got.Slug
 
@@ -113,35 +112,6 @@ func managedSettings(settings, desired map[string]json.RawMessage) map[string]js
 	return out
 }
 
-// create creates the workspace, or with adoptionPolicy Adopt returns the one
-// holding its slug, reporting whether it adopted one.
-func (r *WorkspaceReconciler) create(ctx context.Context, api *multicaapi.Client, ws *v1alpha1.MulticaWorkspace, req multicaapi.WorkspaceRequest) (multicaapi.Workspace, bool, error) {
-	req.Slug = ws.Spec.Slug
-	if req.Slug == "" {
-		req.Slug = ws.Name
-	}
-	created, err := api.CreateWorkspace(ctx, req)
-	if !multicaapi.IsConflict(err) {
-		return created, false, err
-	}
-	list, err := api.ListWorkspaces(ctx)
-	if err != nil {
-		return multicaapi.Workspace{}, false, err
-	}
-	for _, w := range list {
-		if w.Slug != req.Slug {
-			continue
-		}
-		if ws.Spec.AdoptionPolicy != v1alpha1.AdoptionPolicyAdopt {
-			return multicaapi.Workspace{}, false, parked(v1alpha1.ReasonConflict, retryUnresolved,
-				"workspace %q exists and was not created by this resource; set adoptionPolicy: Adopt to manage it", req.Slug)
-		}
-		return w, true, nil
-	}
-	return multicaapi.Workspace{}, false, parked(v1alpha1.ReasonConflict, retryUnresolved,
-		"slug %q is taken by a workspace the admin account cannot access", req.Slug)
-}
-
 func (r *WorkspaceReconciler) cleanup(ctx context.Context, ws *v1alpha1.MulticaWorkspace) error {
 	if ws.Spec.DeletionPolicy != v1alpha1.DeletionPolicyDelete || ws.Status.WorkspaceID == "" {
 		return nil
@@ -150,17 +120,7 @@ func (r *WorkspaceReconciler) cleanup(ctx context.Context, ws *v1alpha1.MulticaW
 	if err != nil {
 		return err
 	}
-	err = api.DeleteWorkspace(ctx, ws.Status.WorkspaceID)
-	if multicaapi.IsForbidden(err) {
-		// Only the owner may delete a workspace, e.g. after adoption.
-		r.Recorder.Eventf(ws, nil, corev1.EventTypeWarning, "Orphaned", "Delete",
-			"the admin account may not delete workspace %s, so it was left in place", ws.Status.WorkspaceID)
-		return nil
-	}
-	if !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteWorkspace(ctx, ws.Status.WorkspaceID)
 }
 
 // SetupWithManager registers the controller.

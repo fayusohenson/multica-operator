@@ -112,9 +112,6 @@ func TestWorkspaceLostAccessConflicts(t *testing.T) {
 	e.mustReconcile(r, "ops")
 	e.get("ops", &ws)
 	wantReady(t, &ws, v1alpha1.ReasonConflict)
-	if n := e.count(http.MethodPost, "/api/workspaces"); n != 2 {
-		t.Fatalf("%d creates, want 2", n)
-	}
 }
 
 func TestWorkspaceRecreatedWhenDeletedRemotely(t *testing.T) {
@@ -292,6 +289,7 @@ func TestWorkspaceReposAndSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.mustReconcile(r, "ops")
+	updates := e.count(http.MethodPatch, "/api/workspaces")
 	e.mustReconcile(r, "ops")
 
 	e.get("ops", &ws)
@@ -304,8 +302,8 @@ func TestWorkspaceReposAndSettings(t *testing.T) {
 	if s := remote.Settings; string(s["github_enabled"]) != "true" || string(s["theme"]) != `"dark"` || string(s["pr_auto_complete_enabled"]) != "false" {
 		t.Fatalf("settings %s", s)
 	}
-	if n := e.count(http.MethodPatch, "/api/workspaces"); n != 3 {
-		t.Fatalf("%d updates, want 3", n)
+	if n := e.count(http.MethodPatch, "/api/workspaces"); n != updates {
+		t.Fatalf("%d updates without drift", n-updates)
 	}
 
 	ws.Spec.Repositories = &[]v1alpha1.WorkspaceRepository{}

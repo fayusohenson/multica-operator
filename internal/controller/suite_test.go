@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,14 +53,21 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	c := kfake.NewClientBuilder().
 		WithScheme(testScheme).
 		WithRESTMapper(mapper).
-		WithStatusSubresource(&v1alpha1.MulticaServer{}, &v1alpha1.MulticaWorkspace{}, &v1alpha1.MulticaToken{},
-			&v1alpha1.MulticaAgent{}, &v1alpha1.MulticaProject{}, &v1alpha1.MulticaServiceAccount{}, &v1alpha1.MulticaMember{},
-			&v1alpha1.MulticaSkill{}, &v1alpha1.MulticaSquad{}, &v1alpha1.MulticaLabel{}, &v1alpha1.MulticaIssueStatus{},
-			&v1alpha1.MulticaProperty{}, &v1alpha1.MulticaAutopilot{}, &v1alpha1.MulticaIssueWorkflow{},
-			&v1alpha1.MulticaMCPServer{}, &v1alpha1.MulticaQuickAction{}, &v1alpha1.MulticaRuntime{}).
+		WithStatusSubresource(kinds()...).
 		WithObjects(append(objs, admin, externalServer())...).
 		Build()
 	return &env{t: t, c: c, srv: fake.New(), events: events.NewFakeRecorder(10)}
+}
+
+// kinds returns one of each multica-operator.dev kind.
+func kinds() []client.Object {
+	var out []client.Object
+	for _, typ := range testScheme.KnownTypes(v1alpha1.GroupVersion) {
+		if obj, ok := reflect.TypeAssert[object](reflect.New(typ)); ok {
+			out = append(out, obj)
+		}
+	}
+	return out
 }
 
 func (e *env) base() apiReconciler {
@@ -105,6 +114,34 @@ func (e *env) delete(obj client.Object) {
 	e.t.Helper()
 	if err := e.c.Delete(e.t.Context(), obj); err != nil {
 		e.t.Fatalf("delete: %v", err)
+	}
+}
+
+// drainEvents returns the events recorded so far.
+func (e *env) drainEvents() []string {
+	var out []string
+	for {
+		select {
+		case ev := <-e.events.Events:
+			out = append(out, ev)
+		default:
+			return out
+		}
+	}
+}
+
+// wantEvent fails unless exactly one recorded event contains every substring.
+func (e *env) wantEvent(substrs ...string) {
+	e.t.Helper()
+	events := e.drainEvents()
+	n := 0
+	for _, ev := range events {
+		if !slices.ContainsFunc(substrs, func(s string) bool { return !strings.Contains(ev, s) }) {
+			n++
+		}
+	}
+	if n != 1 {
+		e.t.Fatalf("%d events contain %q, want 1, among %q", n, substrs, events)
 	}
 }
 

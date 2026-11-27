@@ -9,6 +9,7 @@ import (
 	"github.com/fayusohenson/multica-operator/internal/multicaapi/fake"
 	"github.com/fayusohenson/multica-operator/internal/provision"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func readyServer() *v1alpha1.MulticaServer {
@@ -98,6 +99,30 @@ func TestServiceAccountTokens(t *testing.T) {
 	}
 	if _, ok := e.srv.Member("ws-1", sa.Status.UserID); ok {
 		t.Fatal("deleting the account did not remove its membership")
+	}
+}
+
+// Every kind whose cleanup acts as the account keeps it from being deleted.
+func TestServiceAccountInUse(t *testing.T) {
+	ref := &v1alpha1.MulticaAccountRef{Name: "runner"}
+	agt := agent("bot")
+	agt.Spec.AccountRef = ref
+	tok := token("runner-token", "runner-token")
+	tok.Spec.AccountRef = ref
+	rt := runtimeObj("laptop")
+	rt.Spec.AccountRef = ref
+	for _, user := range []client.Object{agt, tok, rt} {
+		t.Run(kindOf(user), func(t *testing.T) {
+			e := newEnv(t, serviceAccount("runner"), user, readyServer(), serverSecret(), readyWorkspace())
+			r := &ServiceAccountReconciler{e.base()}
+			e.mustReconcile(r, "runner")
+			var sa v1alpha1.MulticaServiceAccount
+			e.get("runner", &sa)
+			e.delete(&sa)
+			e.mustReconcile(r, "runner")
+			e.get("runner", &sa)
+			wantReady(t, &sa, v1alpha1.ReasonInUse)
+		})
 	}
 }
 

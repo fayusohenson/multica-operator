@@ -15,11 +15,6 @@ const skillFinalizer = "multica-operator.dev/skill"
 // SkillReconciler reconciles a MulticaSkill.
 type SkillReconciler struct{ apiReconciler }
 
-// NewSkillReconciler returns a SkillReconciler.
-func NewSkillReconciler(mgr ctrl.Manager) *SkillReconciler {
-	return &SkillReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaskills,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaskills/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaskills/finalizers,verbs=update
@@ -30,11 +25,7 @@ func (r *SkillReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 func (r *SkillReconciler) apply(ctx context.Context, sk *v1alpha1.MulticaSkill) error {
-	api, err := r.api(ctx, sk.Namespace, sk.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, sk.Namespace, sk.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, sk.Namespace, sk.Spec.ServerRef, sk.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -50,31 +41,20 @@ func (r *SkillReconciler) apply(ctx context.Context, sk *v1alpha1.MulticaSkill) 
 		desired.Files = &files
 	}
 	get := func(id string) (multicaapi.Skill, error) { return sortedFiles(api.GetSkill(ctx, wsID, id)) }
-
-	var got multicaapi.Skill
-	if sk.Status.SkillID != "" {
-		got, err = get(sk.Status.SkillID)
-		if multicaapi.IsNotFound(err) {
-			sk.Status.SkillID = ""
-		} else if err != nil {
-			return err
-		}
+	got, created, err := ensureRemote(ctx, &r.apiReconciler, sk, remoteOps[multicaapi.Skill]{
+		get:    get,
+		create: func() (multicaapi.Skill, error) { return api.CreateSkill(ctx, wsID, desired) },
+		adopt: &adoption[multicaapi.Skill]{
+			policy: sk.Spec.AdoptionPolicy, adopted: &sk.Status.Adopted, kind: "skill", key: sk.Spec.Name,
+			list:  func() ([]multicaapi.Skill, error) { return api.ListSkills(ctx, wsID) },
+			keyOf: func(o multicaapi.Skill) string { return o.Name }, caseInsensitive: true,
+		},
+	})
+	if created && err == nil {
+		got, err = get(got.ID)
 	}
-	if sk.Status.SkillID == "" {
-		created, err := api.CreateSkill(ctx, wsID, desired)
-		adopted := multicaapi.IsConflict(err)
-		if adopted {
-			created, err = adoptByName(sk.Spec.AdoptionPolicy, "skill", sk.Spec.Name,
-				func() ([]multicaapi.Skill, error) { return api.ListSkills(ctx, wsID) },
-				func(s multicaapi.Skill) string { return s.Name })
-		}
-		if err != nil {
-			return err
-		}
-		if got, err = get(created.ID); err != nil {
-			return err
-		}
-		sk.Status.SkillID, sk.Status.Adopted = got.ID, adopted
+	if err != nil {
+		return err
 	}
 	return converge(desired, got, func() (multicaapi.Skill, error) {
 		return sortedFiles(api.UpdateSkill(ctx, wsID, got.ID, desired))
@@ -100,10 +80,7 @@ func (r *SkillReconciler) cleanup(ctx context.Context, sk *v1alpha1.MulticaSkill
 	if err != nil {
 		return err
 	}
-	if err := api.DeleteSkill(ctx, sk.Status.WorkspaceID, sk.Status.SkillID); !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteSkill(ctx, sk.Status.WorkspaceID, sk.Status.SkillID)
 }
 
 // SetupWithManager registers the controller.

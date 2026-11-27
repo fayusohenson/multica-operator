@@ -2,7 +2,6 @@ package controller
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -172,9 +171,7 @@ func TestMemberOwnerIsLeftAlone(t *testing.T) {
 	if role, _ := e.srv.Member("ws-1", userID); role != "owner" {
 		t.Fatal("removed the owner")
 	}
-	if ev := <-e.events.Events; !strings.Contains(ev, "OwnerKept") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("OwnerKept")
 	if e.exists("ada", &v1alpha1.MulticaMember{}) {
 		t.Fatal("finalizer not released")
 	}
@@ -338,9 +335,7 @@ func TestMemberDeletionWithoutAdminToken(t *testing.T) {
 	e.delete(&corev1.Secret{ObjectMeta: meta("admin")})
 	e.delete(&m)
 	e.mustReconcile(r, "ada")
-	if ev := <-e.events.Events; !strings.Contains(ev, "Orphaned") {
-		t.Fatalf("event %q", ev)
-	}
+	e.wantEvent("Orphaned")
 	if inv, _ := e.srv.Invitation(m.Status.InvitationID); inv.Status != "pending" || e.exists("ada", &v1alpha1.MulticaMember{}) {
 		t.Fatalf("invitation %+v, or finalizer not released", inv)
 	}

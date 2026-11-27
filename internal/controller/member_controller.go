@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -20,11 +19,6 @@ const memberFinalizer = "multica-operator.dev/member"
 // MemberReconciler reconciles a MulticaMember.
 type MemberReconciler struct{ apiReconciler }
 
-// NewMemberReconciler returns a MemberReconciler.
-func NewMemberReconciler(mgr ctrl.Manager) *MemberReconciler {
-	return &MemberReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicamembers,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicamembers/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicamembers/finalizers,verbs=update
@@ -36,11 +30,7 @@ func (r *MemberReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 }
 
 func (r *MemberReconciler) apply(ctx context.Context, m *v1alpha1.MulticaMember) error {
-	api, err := r.api(ctx, m.Namespace, m.Spec.ServerRef)
-	if err != nil {
-		return err
-	}
-	wsID, err := r.workspaceID(ctx, m.Namespace, m.Spec.WorkspaceRef)
+	api, wsID, err := r.workspaceAPI(ctx, m.Namespace, m.Spec.ServerRef, m.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -106,10 +96,12 @@ func (r *MemberReconciler) apply(ctx context.Context, m *v1alpha1.MulticaMember)
 		}
 	}
 	m.Status.InvitationID, m.Status.InvitationExpiresAt = inv.ID, nil
-	if t, err := time.Parse(time.RFC3339, inv.ExpiresAt); err == nil {
-		m.Status.InvitationExpiresAt = &metav1.Time{Time: t}
+	expires := "never"
+	if inv.ExpiresAt != nil {
+		m.Status.InvitationExpiresAt = &metav1.Time{Time: *inv.ExpiresAt}
+		expires = inv.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	return readyAs(v1alpha1.ReasonInvited, "invited as %s until %s signs in and accepts; expires %s", inv.Role, email, inv.ExpiresAt)
+	return readyAs(v1alpha1.ReasonInvited, "invited as %s until %s signs in and accepts; expires %s", inv.Role, email, expires)
 }
 
 // owns reports whether the resource sent the invitation or holds the
@@ -122,8 +114,7 @@ func owns(m *v1alpha1.MulticaMember) bool {
 // create, or reports Conflict under adoptionPolicy Never.
 func (r *MemberReconciler) adopt(m *v1alpha1.MulticaMember, format string, args ...any) error {
 	if m.Spec.AdoptionPolicy != v1alpha1.AdoptionPolicyAdopt {
-		return parked(v1alpha1.ReasonConflict, retryUnresolved,
-			"%s and was not created by this resource; set adoptionPolicy: Adopt to manage it", fmt.Sprintf(format, args...))
+		return notCreatedHere(format, args...)
 	}
 	m.Status.Adopted = true
 	return nil
@@ -151,14 +142,13 @@ func (r *MemberReconciler) keepMember(ctx context.Context, api *multicaapi.Clien
 	if m.Spec.Role == "" {
 		return true, nil
 	}
-	if mem.Role == "owner" {
+	if mem.Role == multicaapi.RoleOwner {
 		return true, parked(v1alpha1.ReasonNotConverged, resync, "%s is the workspace owner; the operator does not change an owner's role", m.Spec.Email)
 	}
 	desired := multicaapi.MemberRequest{Role: wire(m.Spec.Role)}
 	return true, converge(desired, mem, func() (multicaapi.Member, error) { return api.UpdateMember(ctx, wsID, mem.ID, desired) })
 }
 
-// specChanged reports a spec change since the last reconcile.
 func specChanged(m *v1alpha1.MulticaMember) bool {
 	cond := apiMeta.FindStatusCondition(m.Status.Conditions, v1alpha1.ConditionReady)
 	return cond == nil || cond.ObservedGeneration != m.Generation
@@ -172,13 +162,14 @@ func (r *MemberReconciler) cleanup(ctx context.Context, m *v1alpha1.MulticaMembe
 	if err != nil {
 		return err
 	}
-	return r.release(ctx, api, m, m.Status.WorkspaceID)
+	return r.release(ctx, api, m)
 }
 
 // release revokes pending invitations for the email in a workspace and, with
 // deletionPolicy Delete, removes the membership unless it is the owner's. It
 // leaves both to another MulticaMember that still declares them.
-func (r *MemberReconciler) release(ctx context.Context, api *multicaapi.Client, m *v1alpha1.MulticaMember, wsID string) error {
+func (r *MemberReconciler) release(ctx context.Context, api *multicaapi.Client, m *v1alpha1.MulticaMember) error {
+	wsID := m.Status.WorkspaceID
 	peers, err := r.peers(ctx, m, wsID)
 	if err != nil {
 		return err
@@ -189,11 +180,7 @@ func (r *MemberReconciler) release(ctx context.Context, api *multicaapi.Client, 
 			return nil
 		}
 	}
-	// A deleted workspace, or one the admin left, returns 404.
 	invs, err := api.ListInvitations(ctx, wsID)
-	if multicaapi.IsNotFound(err) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
@@ -208,9 +195,6 @@ func (r *MemberReconciler) release(ctx context.Context, api *multicaapi.Client, 
 		return nil
 	}
 	members, err := api.ListMembers(ctx, wsID)
-	if multicaapi.IsNotFound(err) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
@@ -218,15 +202,12 @@ func (r *MemberReconciler) release(ctx context.Context, api *multicaapi.Client, 
 	if !ok {
 		return nil
 	}
-	if mem.Role == "owner" {
+	if mem.Role == multicaapi.RoleOwner {
 		r.Recorder.Eventf(m, nil, corev1.EventTypeWarning, "OwnerKept", "Delete",
 			"%s is the workspace owner, so the membership was left in place", m.Spec.Email)
 		return nil
 	}
-	if err := api.DeleteMember(ctx, wsID, mem.ID); !multicaapi.IsNotFound(err) {
-		return err
-	}
-	return nil
+	return api.DeleteMember(ctx, wsID, mem.ID)
 }
 
 // peers returns the other live MulticaMembers in the namespace that declare
@@ -247,15 +228,6 @@ func (r *MemberReconciler) peers(ctx context.Context, m *v1alpha1.MulticaMember,
 		}
 	}
 	return peers, nil
-}
-
-// older reports whether a was created before b, breaking ties by name.
-func older(a, b metav1.Object) bool {
-	ta, tb := a.GetCreationTimestamp(), b.GetCreationTimestamp()
-	if !ta.Equal(&tb) {
-		return ta.Before(&tb)
-	}
-	return a.GetName() < b.GetName()
 }
 
 func findMember(members []multicaapi.Member, email string) (multicaapi.Member, bool) {

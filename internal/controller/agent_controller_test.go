@@ -178,6 +178,24 @@ func TestAgentDeletionPolicy(t *testing.T) {
 	}
 }
 
+// An agent deleted after its MulticaWorkspace is still archived.
+func TestAgentDeletionAfterWorkspace(t *testing.T) {
+	obj := agent("reviewer")
+	obj.Spec.WorkspaceRef = &v1alpha1.MulticaWorkspaceRef{Name: "ops"}
+	e := newEnv(t, obj, readyWorkspace())
+	r := &AgentReconciler{e.base()}
+	e.mustReconcile(r, "reviewer")
+
+	var agt v1alpha1.MulticaAgent
+	e.get("reviewer", &agt)
+	e.delete(readyWorkspace())
+	e.delete(&agt)
+	e.mustReconcile(r, "reviewer")
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.ArchivedAt == nil || e.exists("reviewer", &v1alpha1.MulticaAgent{}) {
+		t.Fatal("agent not archived and released")
+	}
+}
+
 func TestAgentDeletionToleratesArchivedRemote(t *testing.T) {
 	e := newEnv(t, agent("reviewer"))
 	r := &AgentReconciler{e.base()}
@@ -241,9 +259,11 @@ func TestAgentAsServiceAccount(t *testing.T) {
 	wantReady(t, &agt, v1alpha1.ReasonReady)
 	var control corev1.Secret
 	e.get("runner-control", &control)
-	last := e.srv.Requests()[len(e.srv.Requests())-1]
-	if last.Authorization != "Bearer "+string(control.Data[v1alpha1.SecretDataToken]) || last.WorkspaceID != "ws-1" {
-		t.Fatalf("agent not managed as the service account: %+v", last)
+	for _, req := range e.srv.Requests() {
+		if strings.HasPrefix(req.Path, "/api/agents") &&
+			(req.Authorization != "Bearer "+string(control.Data[v1alpha1.SecretDataToken]) || req.WorkspaceID != "ws-1") {
+			t.Fatalf("agent not managed as the service account: %+v", req)
+		}
 	}
 
 	// Deleted together, the account outlives the agent's cleanup.

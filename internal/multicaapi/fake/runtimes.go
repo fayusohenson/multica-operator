@@ -36,7 +36,7 @@ func (s *Server) RegisterRuntime(workspaceID, daemonID, provider, ownerID string
 			return o.v.ID
 		}
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Truncate(time.Second)
 	rt := multicaapi.Runtime{ID: s.id("rt"), DaemonID: daemonID, Name: provider + " (" + daemonID + ")", Provider: provider,
 		Status: "online", OwnerID: ownerID, Visibility: "private", SharedWith: []string{}, LastSeenAt: &now}
 	s.runtimes[rt.ID] = &held[multicaapi.Runtime]{v: rt, ws: workspaceID}
@@ -83,7 +83,7 @@ func (s *Server) listRuntimes(r *http.Request, _ []byte) (int, any) {
 	ws, _ := scoped(r)
 	caller, role := s.caller(r), s.role(r, ws)
 	return list(s.runtimes, r, func(rt multicaapi.Runtime) bool {
-		return role == "owner" || role == "admin" || rt.OwnerID == caller || rt.Visibility == "public" ||
+		return role == multicaapi.RoleOwner || role == "admin" || rt.OwnerID == caller || rt.Visibility == "public" ||
 			rt.Visibility == "private" && slices.Contains(rt.SharedWith, caller)
 	})
 }
@@ -106,7 +106,7 @@ func (s *Server) updateRuntime(r *http.Request, body []byte) (int, any) {
 		if s.busy[rt.ID] {
 			return http.StatusConflict, map[string]string{
 				"error": "runtime work is changing; retry to review the current plan.",
-				"code":  "runtime_access_revocation_busy",
+				"code":  multicaapi.CodeRuntimeAccessRevocationBusy,
 			}
 		}
 		visibility, shared := rt.Visibility, rt.SharedWith
@@ -136,7 +136,7 @@ func (s *Server) updateRuntime(r *http.Request, body []byte) (int, any) {
 			if visibility == "private" && s.borrowed(rt, shared) {
 				return http.StatusConflict, map[string]string{
 					"error": "restricting runtime access will unbind affected agents, cancel their active runs, and pause their active autopilots; review and confirm first.",
-					"code":  "runtime_has_nonowner_dependents",
+					"code":  multicaapi.CodeRuntimeHasNonownerDependents,
 				}
 			}
 			rt.Visibility, rt.SharedWith = visibility, shared
@@ -171,23 +171,23 @@ func (s *Server) deleteRuntime(r *http.Request, _ []byte) (int, any) {
 	case !s.canEditRuntime(r, o):
 		return http.StatusForbidden, map[string]string{"error": "you can only delete your own runtimes"}
 	case o.v.Provider == "qoder_cloud" && s.qoder[o.ws]:
-		return http.StatusConflict, map[string]string{"error": "disconnect Qoder to remove its runtime", "code": "runtime_managed_by_connection"}
+		return http.StatusConflict, map[string]string{"error": "disconnect Qoder to remove its runtime", "code": multicaapi.CodeRuntimeManagedByConnection}
 	case o.v.ProfileID != "":
 		return http.StatusConflict, map[string]string{
 			"error": "this runtime is an instance of a runtime profile and cannot be deleted on its own.",
-			"code":  "runtime_profile_instance_delete_unsupported",
+			"code":  multicaapi.CodeRuntimeProfileInstanceDeleteUnsupported,
 		}
 	}
 	for _, a := range s.agents {
 		if a.RuntimeID == o.v.ID && a.ArchivedAt == nil {
 			return http.StatusConflict, map[string]string{
 				"error": "cannot delete runtime: it has active agents bound to it. Reassign them or confirm unbinding them first.",
-				"code":  "runtime_has_active_agents",
+				"code":  multicaapi.CodeRuntimeHasActiveAgents,
 			}
 		}
 	}
 	if s.busy[o.v.ID] {
-		return http.StatusConflict, map[string]string{"error": "the runtime still has tasks in flight; retry in a moment.", "code": "runtime_delete_not_drained"}
+		return http.StatusConflict, map[string]string{"error": "the runtime still has tasks in flight; retry in a moment.", "code": multicaapi.CodeRuntimeDeleteNotDrained}
 	}
 	delete(s.runtimes, o.v.ID)
 	return http.StatusOK, map[string]string{"status": "ok"}
@@ -197,5 +197,5 @@ func (s *Server) deleteRuntime(r *http.Request, _ []byte) (int, any) {
 // owner or admin.
 func (s *Server) canEditRuntime(r *http.Request, o *held[multicaapi.Runtime]) bool {
 	role := s.role(r, o.ws)
-	return o.v.OwnerID == s.caller(r) || role == "owner" || role == "admin"
+	return o.v.OwnerID == s.caller(r) || role == multicaapi.RoleOwner || role == "admin"
 }

@@ -2,11 +2,9 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
@@ -21,11 +19,6 @@ const runtimeFinalizer = "multica-operator.dev/runtime"
 // RuntimeReconciler reconciles a MulticaRuntime.
 type RuntimeReconciler struct{ apiReconciler }
 
-// NewRuntimeReconciler returns a RuntimeReconciler.
-func NewRuntimeReconciler(mgr ctrl.Manager) *RuntimeReconciler {
-	return &RuntimeReconciler{newAPIReconciler(mgr)}
-}
-
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaruntimes,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaruntimes/status,verbs=get;patch
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicaruntimes/finalizers,verbs=update
@@ -36,13 +29,8 @@ func (r *RuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return reconcileObject(ctx, r.Client, r.Recorder, req, &v1alpha1.MulticaRuntime{}, runtimeFinalizer, r.apply, r.cleanup)
 }
 
-// target returns the client and workspace the runtime is managed with.
-func (r *RuntimeReconciler) target(ctx context.Context, rt *v1alpha1.MulticaRuntime) (*multicaapi.Client, string, error) {
-	return r.actAs(ctx, rt.Namespace, rt.Spec.AccountRef, rt.Spec.ServerRef, rt.Spec.WorkspaceRef)
-}
-
 func (r *RuntimeReconciler) apply(ctx context.Context, rt *v1alpha1.MulticaRuntime) error {
-	api, wsID, err := r.target(ctx, rt)
+	api, wsID, err := r.actAs(ctx, rt.Namespace, rt.Spec.AccountRef, rt.Spec.ServerRef, rt.Spec.WorkspaceRef)
 	if err != nil {
 		return err
 	}
@@ -63,9 +51,7 @@ func (r *RuntimeReconciler) apply(ctx context.Context, rt *v1alpha1.MulticaRunti
 	rt.Status.RuntimeID, rt.Status.DaemonID, rt.Status.Provider, rt.Status.Name = got.ID, got.DaemonID, got.Provider, got.Name
 	rt.Status.Online, rt.Status.LastSeenAt = got.Status == "online", nil
 	if got.LastSeenAt != nil {
-		if t, err := time.Parse(time.RFC3339, *got.LastSeenAt); err == nil {
-			rt.Status.LastSeenAt = &metav1.Time{Time: t}
-		}
+		rt.Status.LastSeenAt = &metav1.Time{Time: *got.LastSeenAt}
 	}
 
 	peers, err := r.peers(ctx, rt)
@@ -109,10 +95,10 @@ func (r *RuntimeReconciler) apply(ctx context.Context, rt *v1alpha1.MulticaRunti
 	}
 	err = converge(desired, got, func() (multicaapi.Runtime, error) { return api.UpdateRuntime(ctx, wsID, got.ID, desired) })
 	switch {
-	case multicaapi.HasCode(err, "runtime_has_nonowner_dependents"):
+	case multicaapi.HasCode(err, multicaapi.CodeRuntimeHasNonownerDependents):
 		return parked(v1alpha1.ReasonInUse, retryUnresolved,
 			"others' agents or runs use the runtime; move them, or confirm restricting it in Multica: %v", err)
-	case multicaapi.HasCode(err, "runtime_access_revocation_busy"):
+	case multicaapi.HasCode(err, multicaapi.CodeRuntimeAccessRevocationBusy):
 		return parked(v1alpha1.ReasonInUse, retryUnresolved, "work on the runtime is changing: %v", err)
 	}
 	return err
@@ -169,34 +155,21 @@ func (r *RuntimeReconciler) cleanup(ctx context.Context, rt *v1alpha1.MulticaRun
 	if peers, err := r.peers(ctx, rt); err != nil || len(peers) > 0 {
 		return err
 	}
-	api, _, err := r.target(ctx, rt)
+	api, _, err := r.actor(ctx, rt.Namespace, rt.Spec.AccountRef, rt.Spec.ServerRef)
 	if err != nil {
 		return err
 	}
 	err = api.DeleteRuntime(ctx, rt.Status.WorkspaceID, rt.Status.RuntimeID)
 	switch {
-	case multicaapi.IsNotFound(err):
-		return nil
-	case multicaapi.HasCode(err, "runtime_has_active_agents"):
+	case multicaapi.HasCode(err, multicaapi.CodeRuntimeHasActiveAgents):
 		return parked(v1alpha1.ReasonInUse, retryUnresolved, "agents are bound to the runtime; archive or rebind them: %v", err)
-	case multicaapi.HasCode(err, "runtime_delete_not_drained"):
+	case multicaapi.HasCode(err, multicaapi.CodeRuntimeDeleteNotDrained):
 		return parked(v1alpha1.ReasonInUse, retryUnresolved, "tasks are still in flight on the runtime: %v", err)
-	case multicaapi.IsForbidden(err), multicaapi.HasCode(err, "runtime_profile_instance_delete_unsupported"),
-		multicaapi.HasCode(err, "runtime_managed_by_connection"):
-		r.Recorder.Eventf(rt, nil, corev1.EventTypeWarning, "Orphaned", "Delete",
-			"Multica refused to delete runtime %s, so it was left in place: %s", rt.Status.RuntimeID, refusal(err))
-		return nil
+	case multicaapi.HasCode(err, multicaapi.CodeRuntimeProfileInstanceDeleteUnsupported),
+		multicaapi.HasCode(err, multicaapi.CodeRuntimeManagedByConnection):
+		return orphaned(err)
 	}
 	return err
-}
-
-// refusal names the server's reason for refusing a request.
-func refusal(err error) string {
-	ae, ok := errors.AsType[*multicaapi.APIError](err)
-	if !ok || ae.Code == "" {
-		return err.Error()
-	}
-	return ae.Code + ": " + err.Error()
 }
 
 // SetupWithManager registers the controller.

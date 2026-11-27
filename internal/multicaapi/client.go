@@ -50,6 +50,22 @@ func IsConflict(err error) bool { return hasStatus(err, http.StatusConflict) }
 // IsForbidden reports whether err is an HTTP 403.
 func IsForbidden(err error) bool { return hasStatus(err, http.StatusForbidden) }
 
+// IsRejected reports an HTTP 4xx response that retrying will not change.
+func IsRejected(err error) bool {
+	ae, ok := errors.AsType[*APIError](err)
+	return ok && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests
+}
+
+// Refusal names the server's reason for refusing a request: its error code,
+// if any, and the error.
+func Refusal(err error) string {
+	ae, ok := errors.AsType[*APIError](err)
+	if !ok || ae.Code == "" {
+		return err.Error()
+	}
+	return ae.Code + ": " + err.Error()
+}
+
 // HasCode reports whether err carries the server error code.
 func HasCode(err error, code string) bool {
 	ae, ok := errors.AsType[*APIError](err)

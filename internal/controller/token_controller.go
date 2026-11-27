@@ -6,7 +6,6 @@ import (
 	"github.com/fayusohenson/multica-operator/api/v1alpha1"
 	"github.com/fayusohenson/multica-operator/internal/multicaapi"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -23,11 +22,6 @@ const tokenFinalizer = "multica-operator.dev/token"
 
 // TokenReconciler reconciles a MulticaToken.
 type TokenReconciler struct{ apiReconciler }
-
-// NewTokenReconciler returns a TokenReconciler.
-func NewTokenReconciler(mgr ctrl.Manager) *TokenReconciler {
-	return &TokenReconciler{newAPIReconciler(mgr)}
-}
 
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicatokens,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=multica-operator.dev,resources=multicatokens/status,verbs=get;patch
@@ -60,7 +54,7 @@ func (r *TokenReconciler) issuer(ctx context.Context, tok *v1alpha1.MulticaToken
 		return issuer{
 			create: func(ctx context.Context) (multicaapi.Token, error) {
 				t, err := p.CreateToken(ctx, sa.Status.UserID, tok.Spec.Name, days)
-				return multicaapi.Token{ID: t.ID, Token: t.Value, ExpiresAt: t.ExpiresAt}, provisionError(err)
+				return multicaapi.Token{ID: t.ID, Token: t.Value, ExpiresAt: t.ExpiresAt}, err
 			},
 			revoke:      p.RevokeToken,
 			workspaceID: sa.Status.WorkspaceID,
@@ -91,11 +85,8 @@ func (r *TokenReconciler) apply(ctx context.Context, tok *v1alpha1.MulticaToken)
 	}
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tok.Spec.SecretName, Namespace: tok.Namespace}}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.claim(ctx, tok, secret, v1alpha1.ReasonSecretConflict); err != nil {
 		return err
-	}
-	if foreign(secret, tok) {
-		return parked(v1alpha1.ReasonSecretConflict, retryUnresolved, "Secret %q already exists and is not owned by this MulticaToken", secret.Name)
 	}
 	value := secret.Data[v1alpha1.SecretDataToken]
 
@@ -118,7 +109,7 @@ func (r *TokenReconciler) apply(ctx context.Context, tok *v1alpha1.MulticaToken)
 		}
 	}
 
-	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+	err = r.writeOwned(ctx, tok, secret, tok.Spec.SecretTemplate, v1alpha1.ReasonSecretConflict, func() {
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
 		}
@@ -128,10 +119,7 @@ func (r *TokenReconciler) apply(ctx context.Context, tok *v1alpha1.MulticaToken)
 		} else {
 			delete(secret.Data, v1alpha1.SecretDataWorkspaceID)
 		}
-		applyTemplate(&secret.ObjectMeta, tok.Spec.SecretTemplate)
 		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, v1alpha1.TokenIDAnnotation, tok.Status.TokenID)
-		metav1.SetMetaDataLabel(&secret.ObjectMeta, "app.kubernetes.io/managed-by", "multica-operator")
-		return controllerutil.SetControllerReference(tok, secret, r.Scheme)
 	})
 	if err != nil && minted {
 		// The value exists only in memory, so start over.
@@ -163,7 +151,7 @@ func (r *TokenReconciler) release(ctx context.Context, tok *v1alpha1.MulticaToke
 	if err := r.Get(ctx, client.ObjectKey{Namespace: tok.Namespace, Name: tok.Spec.SecretName}, secret); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if owner := metav1.GetControllerOf(secret); owner == nil || owner.UID != tok.UID {
+	if foreign(secret, tok) {
 		return nil
 	}
 	if err := controllerutil.RemoveControllerReference(tok, secret, r.Scheme); err != nil {
