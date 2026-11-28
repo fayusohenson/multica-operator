@@ -16,6 +16,19 @@ const (
 	AgentPermissionModePublicTo AgentPermissionMode = "PublicTo"
 )
 
+// AgentToolDetailsVisibility controls who may read an agent's tool calls.
+// +kubebuilder:validation:Enum=Everyone;Restricted
+type AgentToolDetailsVisibility string
+
+// Agent tool details visibilities.
+const (
+	// AgentToolDetailsVisibilityEveryone shows tool inputs and outputs to all.
+	AgentToolDetailsVisibilityEveryone AgentToolDetailsVisibility = "Everyone"
+	// AgentToolDetailsVisibilityRestricted shows them only to the agent's
+	// owner and workspace owners and admins.
+	AgentToolDetailsVisibilityRestricted AgentToolDetailsVisibility = "Restricted"
+)
+
 // ConversationStarter is a chat starter shown for an agent.
 type ConversationStarter struct {
 	// +kubebuilder:validation:MinLength=1
@@ -173,6 +186,12 @@ type MulticaAgentSpec struct {
 	// autopilots run by a squad only accept a Private agent from its owner.
 	// +optional
 	PermissionMode AgentPermissionMode `json:"permissionMode,omitempty"`
+
+	// ToolDetailsVisibility controls who may read the inputs and outputs of
+	// the agent's tool calls in run logs: Everyone (default in Multica) or
+	// Restricted to the agent's owner and workspace owners and admins.
+	// +optional
+	ToolDetailsVisibility AgentToolDetailsVisibility `json:"toolDetailsVisibility,omitempty"`
 
 	// DeletionPolicy applies when this resource is deleted. Multica has no
 	// hard delete for agents; Archive (default) stops a removed agent from

@@ -409,6 +409,7 @@ func (s *Server) createAgent(r *http.Request, body []byte) (int, any) {
 	if a.PermissionMode == "" {
 		a.PermissionMode = "private"
 	}
+	a.ToolDetailsVisibility = "everyone"
 	a.Skills = skills(in.SkillIDs)
 	a.mcpServers = map[string]bool{}
 	trimStarters(a.ConversationStarters)

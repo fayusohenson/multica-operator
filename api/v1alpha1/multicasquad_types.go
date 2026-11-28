@@ -4,6 +4,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// SquadHandoffMode is where a squad member hands work next.
+// +kubebuilder:validation:Enum=Leader;Direct
+type SquadHandoffMode string
+
+// Squad handoff modes.
+const (
+	// SquadHandoffModeLeader returns work to the leader after each member.
+	SquadHandoffModeLeader SquadHandoffMode = "Leader"
+	// SquadHandoffModeDirect lets members hand work to each other.
+	SquadHandoffModeDirect SquadHandoffMode = "Direct"
+)
+
 // SquadMember is an agent or a person in a squad.
 // +kubebuilder:validation:XValidation:rule="has(self.agent) != has(self.user)",message="exactly one of agent and user must be set"
 type SquadMember struct {
@@ -38,6 +50,11 @@ type MulticaSquadSpec struct {
 	// Instructions are given to the leader with work for the squad.
 	// +optional
 	Instructions string `json:"instructions,omitempty"`
+
+	// HandoffMode is Leader (default in Multica) to route work back through
+	// the leader, or Direct to let members hand it to each other.
+	// +optional
+	HandoffMode SquadHandoffMode `json:"handoffMode,omitempty"`
 
 	// Leader is the agent work for the squad goes to, a MulticaAgent or an
 	// agent ID. It is always a member, with role "leader" unless members

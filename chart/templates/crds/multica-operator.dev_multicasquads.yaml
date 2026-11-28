@@ -76,6 +76,14 @@ spec:
                 type: string
               description:
                 type: string
+              handoffMode:
+                description: |-
+                  HandoffMode is Leader (default in Multica) to route work back through
+                  the leader, or Direct to let members hand it to each other.
+                enum:
+                - Leader
+                - Direct
+                type: string
               instructions:
                 description: Instructions are given to the leader with work for the
                   squad.

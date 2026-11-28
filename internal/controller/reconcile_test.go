@@ -23,6 +23,7 @@ func TestWire(t *testing.T) {
 		string(v1alpha1.AgentPermissionModePublicTo): "public_to",
 		string(v1alpha1.MemberRoleAdmin):             "admin",
 		string(v1alpha1.ProjectPriorityNone):         "none",
+		string(v1alpha1.SquadHandoffModeDirect):      "direct",
 		"MultiURL":                                   "multi_url",
 		"":                                           "",
 	} {

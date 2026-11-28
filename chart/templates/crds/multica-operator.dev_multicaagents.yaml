@@ -347,6 +347,15 @@ spec:
                   ThinkingLevel, where the runtime supports one. Some runtimes also
                   require model.
                 type: string
+              toolDetailsVisibility:
+                description: |-
+                  ToolDetailsVisibility controls who may read the inputs and outputs of
+                  the agent's tool calls in run logs: Everyone (default in Multica) or
+                  Restricted to the agent's owner and workspace owners and admins.
+                enum:
+                - Everyone
+                - Restricted
+                type: string
               workspaceRef:
                 description: |-
                   MulticaWorkspaceRef selects a workspace: a MulticaWorkspace in the same

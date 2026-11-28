@@ -92,36 +92,38 @@ type SkillRequest struct {
 
 // Agent is an agent.
 type Agent struct {
-	ID                   string                `json:"id"`
-	Name                 string                `json:"name"`
-	RuntimeID            string                `json:"runtime_id"`
-	Description          string                `json:"description"`
-	Instructions         string                `json:"instructions"`
-	Model                string                `json:"model"`
-	ThinkingLevel        string                `json:"thinking_level"`
-	ConversationStarters []ConversationStarter `json:"conversation_starters"`
-	MaxConcurrentTasks   int32                 `json:"max_concurrent_tasks"`
-	CustomArgs           []string              `json:"custom_args"`
-	PermissionMode       string                `json:"permission_mode"`
-	Skills               []Skill               `json:"skills"`
-	CustomEnvKeyCount    int                   `json:"custom_env_key_count"`
-	ArchivedAt           *string               `json:"archived_at"`
+	ID                    string                `json:"id"`
+	Name                  string                `json:"name"`
+	RuntimeID             string                `json:"runtime_id"`
+	Description           string                `json:"description"`
+	Instructions          string                `json:"instructions"`
+	Model                 string                `json:"model"`
+	ThinkingLevel         string                `json:"thinking_level"`
+	ConversationStarters  []ConversationStarter `json:"conversation_starters"`
+	MaxConcurrentTasks    int32                 `json:"max_concurrent_tasks"`
+	CustomArgs            []string              `json:"custom_args"`
+	PermissionMode        string                `json:"permission_mode"`
+	Skills                []Skill               `json:"skills"`
+	CustomEnvKeyCount     int                   `json:"custom_env_key_count"`
+	ToolDetailsVisibility string                `json:"tool_details_visibility"`
+	ArchivedAt            *string               `json:"archived_at"`
 }
 
 // AgentRequest creates or updates an agent. SkillIDs is create-only; use
-// SetAgentSkills afterwards.
+// SetAgentSkills afterwards. ToolDetailsVisibility is update-only.
 type AgentRequest struct {
-	Name                 string                `json:"name,omitempty"`
-	RuntimeID            string                `json:"runtime_id,omitempty"`
-	Description          string                `json:"description,omitempty"`
-	Instructions         string                `json:"instructions,omitempty"`
-	Model                string                `json:"model,omitempty"`
-	ThinkingLevel        string                `json:"thinking_level,omitempty"`
-	ConversationStarters []ConversationStarter `json:"conversation_starters,omitempty"`
-	MaxConcurrentTasks   *int32                `json:"max_concurrent_tasks,omitempty"`
-	CustomArgs           []string              `json:"custom_args,omitempty"`
-	PermissionMode       string                `json:"permission_mode,omitempty"`
-	SkillIDs             []string              `json:"skill_ids,omitempty"`
+	Name                  string                `json:"name,omitempty"`
+	RuntimeID             string                `json:"runtime_id,omitempty"`
+	Description           string                `json:"description,omitempty"`
+	Instructions          string                `json:"instructions,omitempty"`
+	Model                 string                `json:"model,omitempty"`
+	ThinkingLevel         string                `json:"thinking_level,omitempty"`
+	ConversationStarters  []ConversationStarter `json:"conversation_starters,omitempty"`
+	MaxConcurrentTasks    *int32                `json:"max_concurrent_tasks,omitempty"`
+	CustomArgs            []string              `json:"custom_args,omitempty"`
+	PermissionMode        string                `json:"permission_mode,omitempty"`
+	SkillIDs              []string              `json:"skill_ids,omitempty"`
+	ToolDetailsVisibility string                `json:"tool_details_visibility,omitempty"`
 }
 
 // Project is a project.
@@ -220,15 +222,17 @@ type Squad struct {
 	Name         string  `json:"name"`
 	Description  string  `json:"description"`
 	Instructions string  `json:"instructions"`
+	HandoffMode  string  `json:"handoff_mode"`
 	LeaderID     string  `json:"leader_id"`
 	ArchivedAt   *string `json:"archived_at"`
 }
 
-// SquadRequest creates or updates a squad. Instructions is update-only.
+// SquadRequest creates or updates a squad. Instructions and HandoffMode are update-only.
 type SquadRequest struct {
 	Name         string `json:"name,omitempty"`
 	Description  string `json:"description,omitempty"`
 	Instructions string `json:"instructions,omitempty"`
+	HandoffMode  string `json:"handoff_mode,omitempty"`
 	LeaderID     string `json:"leader_id,omitempty"`
 }
 

@@ -38,6 +38,14 @@ Multica refuses to delete, and a project or MCP server the admin account may
 not delete, is left in place with a Warning Event and the finalizer is
 released.
 
+## Update-only fields
+
+A squad's `handoffMode` and an agent's `toolDetailsVisibility` cannot be set
+on create, so they are applied right after it. Multica only lets a person change
+`toolDetailsVisibility`; the admin account's token counts as one. Multica
+v0.13.0 has no `toolDetailsVisibility`: there, setting it leaves the agent
+NotConverged.
+
 ## Agent env and MCP server config
 
 Multica never returns an agent's `env` values or an MCP server's config, so

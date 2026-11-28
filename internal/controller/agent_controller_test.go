@@ -56,10 +56,11 @@ func TestAgentDriftAndRebinding(t *testing.T) {
 	agt.Spec.RuntimeID = "rt-2"
 	agt.Spec.Model = "anthropic/claude"
 	agt.Spec.PermissionMode = v1alpha1.AgentPermissionModePublicTo
+	agt.Spec.ToolDetailsVisibility = v1alpha1.AgentToolDetailsVisibilityRestricted
 	e.update(&agt)
 	e.mustReconcile(r, "reviewer")
 
-	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-2" || remote.Model != "anthropic/claude" || remote.PermissionMode != "public_to" {
+	if remote, _ := e.srv.Agent(agt.Status.AgentID); remote.RuntimeID != "rt-2" || remote.Model != "anthropic/claude" || remote.PermissionMode != "public_to" || remote.ToolDetailsVisibility != "restricted" {
 		t.Fatalf("remote %+v", remote)
 	}
 }

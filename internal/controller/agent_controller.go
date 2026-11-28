@@ -53,15 +53,16 @@ func (r *AgentReconciler) apply(ctx context.Context, agt *v1alpha1.MulticaAgent)
 	agt.Status.WorkspaceID, agt.Status.RuntimeID = wsID, runtimeID
 
 	desired := multicaapi.AgentRequest{
-		Name:               agt.Spec.Name,
-		RuntimeID:          runtimeID,
-		Description:        agt.Spec.Description,
-		Instructions:       agt.Spec.Instructions,
-		Model:              agt.Spec.Model,
-		ThinkingLevel:      agt.Spec.ThinkingLevel,
-		MaxConcurrentTasks: agt.Spec.MaxConcurrentTasks,
-		CustomArgs:         agt.Spec.CustomArgs,
-		PermissionMode:     wire(agt.Spec.PermissionMode),
+		Name:                  agt.Spec.Name,
+		RuntimeID:             runtimeID,
+		Description:           agt.Spec.Description,
+		Instructions:          agt.Spec.Instructions,
+		Model:                 agt.Spec.Model,
+		ThinkingLevel:         agt.Spec.ThinkingLevel,
+		MaxConcurrentTasks:    agt.Spec.MaxConcurrentTasks,
+		CustomArgs:            agt.Spec.CustomArgs,
+		PermissionMode:        wire(agt.Spec.PermissionMode),
+		ToolDetailsVisibility: wire(agt.Spec.ToolDetailsVisibility),
 	}
 	for _, s := range agt.Spec.ConversationStarters {
 		desired.ConversationStarters = append(desired.ConversationStarters, multicaapi.ConversationStarter(s))

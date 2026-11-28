@@ -38,7 +38,7 @@ func (r *SquadReconciler) apply(ctx context.Context, sq *v1alpha1.MulticaSquad) 
 	if err != nil {
 		return err
 	}
-	desired := multicaapi.SquadRequest{Name: sq.Spec.Name, Description: sq.Spec.Description, Instructions: sq.Spec.Instructions, LeaderID: leader}
+	desired := multicaapi.SquadRequest{Name: sq.Spec.Name, Description: sq.Spec.Description, Instructions: sq.Spec.Instructions, HandoffMode: wire(sq.Spec.HandoffMode), LeaderID: leader}
 	got, _, err := ensureRemote(ctx, &r.apiReconciler, sq, remoteOps[multicaapi.Squad]{
 		get:    func(id string) (multicaapi.Squad, error) { return getSquad(ctx, api, wsID, id) },
 		create: func() (multicaapi.Squad, error) { return api.CreateSquad(ctx, wsID, desired) },

@@ -12,7 +12,7 @@ func squadObj(name string) *v1alpha1.MulticaSquad {
 	return &v1alpha1.MulticaSquad{
 		ObjectMeta: meta(name),
 		Spec: v1alpha1.MulticaSquadSpec{
-			ServerRef: serverRef(), WorkspaceRef: wsRef(), Name: "Reviews", Instructions: "Split the work.",
+			ServerRef: serverRef(), WorkspaceRef: wsRef(), Name: "Reviews", Instructions: "Split the work.", HandoffMode: v1alpha1.SquadHandoffModeDirect,
 			Leader: v1alpha1.MulticaRef{Name: "lead"},
 			Members: &[]v1alpha1.SquadMember{
 				{Agent: &v1alpha1.MulticaRef{ID: "agent-x"}, Role: "reviewer"},
@@ -40,7 +40,7 @@ func TestSquadMembersConverge(t *testing.T) {
 	wantReady(t, &sq, v1alpha1.ReasonReady)
 	remote, members, _ := e.srv.Squad(sq.Status.SquadID)
 	got := roles(members)
-	if remote.Instructions != "Split the work." || remote.LeaderID != "agent-lead" || len(got) != 3 ||
+	if remote.Instructions != "Split the work." || remote.HandoffMode != "direct" || remote.LeaderID != "agent-lead" || len(got) != 3 ||
 		got["agent/agent-lead"] != "leader" || got["agent/agent-x"] != "reviewer" || got["member/user-1"] != "" {
 		t.Fatalf("remote %+v, members %v", remote, got)
 	}

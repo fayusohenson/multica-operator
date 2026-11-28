@@ -209,7 +209,7 @@ func (s *Server) createSquad(r *http.Request, body []byte) (int, any) {
 	if !ok || json.Unmarshal(body, &sq.Squad) != nil || sq.Name == "" || sq.LeaderID == "" {
 		return http.StatusBadRequest, nil
 	}
-	sq.ID, sq.Instructions = s.id("squad"), ""
+	sq.ID, sq.Instructions, sq.HandoffMode = s.id("squad"), "", "leader"
 	sq.members = []multicaapi.SquadMember{{MemberType: "agent", MemberID: sq.LeaderID, Role: "leader"}}
 	s.squads[sq.ID] = &held[*squad]{v: &sq, ws: ws}
 	return http.StatusCreated, sq.Squad
@@ -236,6 +236,7 @@ func (s *Server) updateSquad(r *http.Request, body []byte) (int, any) {
 	setIf(&sq.Name, in.Name)
 	setIf(&sq.Description, in.Description)
 	setIf(&sq.Instructions, in.Instructions)
+	setIf(&sq.HandoffMode, in.HandoffMode)
 	if in.LeaderID != "" && in.LeaderID != sq.LeaderID {
 		sq.LeaderID = in.LeaderID
 		if !slices.ContainsFunc(sq.members, func(m multicaapi.SquadMember) bool { return m.MemberType == "agent" && m.MemberID == in.LeaderID }) {
